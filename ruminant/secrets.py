@@ -19,8 +19,8 @@ def get_parameter(default=None, register_dict=None, register_name=None, paramete
     state: dict = cast(dict, state_stack.get())
     parameters = state["parameters"]
 
-    has_custom_index = parameter_index is None
-    if has_custom_index:
+    has_custom_index = parameter_index is not None
+    if not has_custom_index:
         parameter_index = state["parameter-index"]
 
     if register_dict is not None:
