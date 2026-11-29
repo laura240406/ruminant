@@ -1762,6 +1762,8 @@ class IsoModule(module.RuminantModule):
                                 mode = "mpeg2"
                             case "Audio ISO/IEC 14496-3 g":
                                 mode = "aac"
+                            case "Visual ISO/IEC 14496-2 e":
+                                mode = "mpeg4p2"
                             case _:
                                 if desc["value"]["object-type-indictation"].startswith("DTS"):
                                     mode = "dts"
@@ -1781,6 +1783,18 @@ class IsoModule(module.RuminantModule):
                             buf.pasunit(length)
 
                             codec_info["parsed"]["packets"].append(FFMpreg.read_mpeg2_packet(buf))
+
+                            buf.sapunit()
+                    case "mpeg4p2":
+                        buf = Buf(bytes.fromhex(codec_info["payload"]))
+                        codec_info["parsed"] = {}
+                        codec_info["parsed"]["packets"] = []
+
+                        for offset, length in FFMpreg.find_start_codes(buf):
+                            buf.seek(offset)
+                            buf.pasunit(length)
+
+                            codec_info["parsed"]["packets"].append(FFMpreg.read_mpeg4p2_packet(buf))
 
                             buf.sapunit()
 
@@ -1813,6 +1827,16 @@ class IsoModule(module.RuminantModule):
 
                                 while self.buf.available():
                                     data["samples"][index].append(FFMpreg.read_dts_frame(self.buf))
+                            case "mpeg4p2":
+                                data["samples"][index] = []
+
+                                for offset, length in FFMpreg.find_start_codes(self.buf):
+                                    self.buf.seek(offset)
+                                    self.buf.pasunit(length)
+
+                                    data["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+
+                                    self.buf.sapunit()
                             case _:
                                 data["samples"][index] = chew(self.buf, blob_mode=True)
             case "vp09":
@@ -3015,6 +3039,37 @@ class MatroskaModule(module.RuminantModule):
 
                         self.buf.sapunit()
                 # BOOK New MKV handler
+                case "V_MPEG4/ISO/ASP":
+                    with self.buf:
+                        self.buf.seek(codec_privates[stream["id"]]["data-offset"])
+                        self.buf.pasunit(codec_privates[stream["id"]]["length"])
+
+                        parsed["packets"] = []
+                        for offset, length in FFMpreg.find_start_codes(self.buf):
+                            self.buf.seek(offset)
+                            self.buf.pasunit(length)
+
+                            parsed["packets"].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+
+                            self.buf.sapunit()
+
+                        codec_privates[stream["id"]]["parsed"] = parsed
+                        self.buf.sapunit()
+
+                    stream["samples"] = {}
+
+                    for index in ranges:
+                        self.buf.seek(sample_offsets[stream["id"]][index])
+                        self.buf.pasunit(sample_sizes[stream["id"]][index])
+
+                        stream["samples"][index] = []
+                        for offset, length in FFMpreg.find_start_codes(self.buf):
+                            self.buf.seek(offset)
+                            self.buf.pasunit(length)
+
+                            stream["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+
+                            self.buf.sapunit()
                 case _:
                     if stream["id"] in codec_privates:
                         with self.buf:
@@ -3463,6 +3518,7 @@ class MpegTsModule(module.RuminantModule):
                                 4: "MPEG-2 audio",
                                 6: "Private data",
                                 15: "AAC audio",
+                                16: "MPEG-4 Part 2 video",
                                 21: "ID3 metadata",
                                 27: "H.264 video",
                                 36: "H.265 video",
@@ -3753,6 +3809,15 @@ class MpegTsModule(module.RuminantModule):
                         sample["frames"] = []
                         while buf.hasunit():
                             sample["frames"].append(FFMpreg.read_dts_frame(buf))
+                    case 16:
+                        sample["packets"] = []
+                        for offset, length in FFMpreg.find_start_codes(buf):
+                            buf.seek(offset)
+                            buf.pasunit(length)
+
+                            sample["packets"].append(FFMpreg.read_mpeg4p2_packet(buf))
+
+                            buf.sapunit()
                     case _:
                         mode = None
                         for desc in self.es[pid][1]["descriptors"]:

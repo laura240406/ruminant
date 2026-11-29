@@ -2653,7 +2653,7 @@ class FFMpreg(object):
                     frame["user-data"] = buf.rh(buf.unit)
                     frame["unknown"] = True
             case _:
-                frame["blob"] = chew(buf, blob_mode=True)
+                frame["blob"] = chew(buf.read(), blob_mode=True)
                 frame["unknown"] = True
 
         return frame
@@ -3547,6 +3547,85 @@ class FFMpreg(object):
         buf.sapunit()
 
         return packet
+
+    @staticmethod
+    def read_mpeg4p2_packet(buf: Buf) -> dict:
+        """Read a MPEG-4 Part 2 packet"""
+        frame: dict = {}
+        frame["offset"] = buf.tell()
+
+        buf = Buf(buf.readunit())
+        typ = buf.ru8()
+
+        if typ >= 0x00 and typ <= 0x1f:
+            frame["type"] = "video-object-start"
+        elif typ >= 0x20 and typ <= 0x2f:
+            frame["type"] = "video-object-layer-start"
+        elif typ >= 0x30 and typ <= 0x3f:
+            frame["type"] = "reserved"
+        elif typ >= 0x40 and typ <= 0x5f:
+            frame["type"] = "fgs-bp-start"
+        elif typ >= 0x60 and typ <= 0xaf:
+            frame["type"] = "reserved"
+        elif typ >= 0xc6 and typ <= 0xff:
+            frame["type"] = "system"
+        else:
+            frame["type"] = utils.unraw(
+                typ,
+                1,
+                {
+                    0xb0: "visual-object-sequence-start",
+                    0xb1: "visual-object-sequence-end",
+                    0xb2: "user-data-start",
+                    0xb3: "group-of-vop-start",
+                    0xb4: "video-session-error",
+                    0xb5: "visual-object-start",
+                    0xb6: "vop-start",
+                    0xb7: "slice-start",
+                    0xb8: "extension-start",
+                    0xb9: "fgs-vop-start",
+                    0xba: "fba-object-start",
+                    0xbb: "fba-object-plane-start",
+                    0xbc: "mesh-object-start",
+                    0xbd: "mesh-object-plane-start",
+                    0xbe: "still-texture-object-start",
+                    0xbf: "texture-spatial-layer-start",
+                    0xc0: "texture-snr-layer-start",
+                    0xc1: "texture-tile-start",
+                    0xc2: "texture-shape-layer-start",
+                    0xc3: "stuffing-start",
+                    0xc4: "reserved",
+                    0xc5: "reserved",
+                },
+                True,
+            )
+
+        match frame["type"]:
+            case "visual-object-sequence-start":
+                frame["profile-and-level"] = buf.ru8()
+            case "visual-object-start":
+                frame["is-visual-object-identifier"] = buf.rb(1)
+                if frame["is-visual-object-identifier"]:
+                    frame["visual-object-verid"] = buf.rb(4)
+                    frame["visual-object-priority"] = buf.rb(3)
+                frame["visual-object-type"] = utils.unraw(
+                    buf.rb(4),
+                    1,
+                    {0x0001: "video ID", 0x0002: "still texture ID", 0x0003: "mesh ID", 0x0004: "FBA ID", 0x0005: "3D mesh ID"},
+                    True,
+                )
+            case "user-data-start":
+                if buf.peek(4) == b"Lavc":
+                    frame["libavcodec-string"] = buf.rzs()
+                else:
+                    frame["payload"] = buf.rh(buf.unit)
+            case _:
+                frame["blob"] = chew(buf.read(), blob_mode=True)
+                frame["unknown"] = True
+
+        buf.align()
+
+        return frame
 
     # BOOK New FFMpreg method
 

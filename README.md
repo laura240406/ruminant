@@ -147,6 +147,7 @@ empty means the container doesn't support it
 |Codec|MP4|MKV|MPEG-TS/M2TS|Duck IVF|HEIF|MPEG-PS|AVI|
 |-|-|-|-|-|-|-|-|
 |MPEG-2|🚧|🚧|🚧|||🚧|🚧|
+|MPEG-4 Part 2|🚧|🚧|🚧||||🚧|
 |H.264|✅|✅|✅||✅|✅|✅|
 |H.265|🚧|🚧|🚧||🚧||🚧|
 |H.266|🚧|🚧|🚧||🚧|||

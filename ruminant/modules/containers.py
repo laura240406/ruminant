@@ -767,6 +767,16 @@ class RIFFModule(module.RuminantModule):
                         sample = FFMpreg.read_vp9_packet(self.buf)
                     case "VP80":
                         sample = FFMpreg.read_vp8_packet(self.buf)
+                    case "FMP4":
+                        sample = []
+
+                        for offset, length in FFMpreg.find_start_codes(self.buf):
+                            self.buf.seek(offset)
+                            self.buf.pasunit(length)
+
+                            sample.append(FFMpreg.read_mpeg4p2_packet(self.buf))
+
+                            self.buf.sapunit()
                     # BOOK New AVI codec
                     case _:
                         with self.buf.subunit():
