@@ -597,7 +597,9 @@ class RIFFModule(module.RuminantModule):
                 try:
                     meta["streams"] = self.parse_streams(meta)
                 except Exception as e:
-                    raise e
+                    if module.debug:
+                        raise e
+
                     pass
 
         return meta
@@ -609,6 +611,7 @@ class RIFFModule(module.RuminantModule):
         idx1 = None
         base = None
         hdrl = None
+        ixes = []
         for chunk in meta["data"]["data"]["chunks"]:
             if chunk["type"] == "idx1":
                 idx1 = chunk
@@ -616,28 +619,50 @@ class RIFFModule(module.RuminantModule):
                 base = chunk["offset"] + 8
             if chunk["type"] == "LIST" and chunk["data"]["type"] == "hdrl":
                 hdrl = chunk
+            elif chunk["type"][:2] == "ix":
+                ixes.append(chunk)
 
-        assert idx1 is not None
+        assert idx1 is not None or len(ixes)
         assert base is not None
         assert hdrl is not None
 
-        self.buf.seek(idx1["offset"])
-        self.buf.pasunit(idx1["length"])
+        if idx1:
+            self.buf.seek(idx1["offset"])
+            self.buf.pasunit(idx1["length"])
 
-        self.buf.skip(8)
+            self.buf.skip(8)
 
-        while self.buf.hasunit(16):
-            i = int(self.buf.rs(2))
-            self.buf.skip(6)
+            while self.buf.hasunit(16):
+                i = int(self.buf.rs(2))
+                self.buf.skip(6)
 
-            if i not in offsets:
-                offsets[i] = []
+                if i not in offsets:
+                    offsets[i] = []
 
-            offset = self.buf.ru32l() + base + 8
-            length = self.buf.ru32l()
-            offsets[i].append((offset, length))
+                offset = self.buf.ru32l() + base + 8
+                length = self.buf.ru32l()
+                offsets[i].append((offset, length))
 
-        self.buf.sapunit()
+            self.buf.sapunit()
+        else:
+            for chunk in ixes:
+                self.buf.seek(chunk["offset"])
+                self.buf.pasunit(chunk["length"])
+
+                self.buf.skip(32)
+
+                size = chunk["data"]["longs-per-entry"] * 2
+                i = int(chunk["data"]["chunk-id"][:2])
+                if i not in offsets:
+                    offsets[i] = []
+
+                lbase = chunk["data"]["base"]
+                for j in range(0, chunk["data"]["entry-count"] - 1):
+                    offset = int.from_bytes(self.buf.read(size), "little") + lbase
+                    length = int.from_bytes(self.buf.read(size), "little")
+                    offsets[i].append((offset, length))
+
+                self.buf.sapunit()
 
         index = 0
         for chunk in hdrl["data"]["chunks"]:
@@ -668,7 +693,7 @@ class RIFFModule(module.RuminantModule):
 
                 sample: Any = None
                 match codec:
-                    case "H264":
+                    case "H264" | "X264":
                         sample = []
 
                         for offset, length in FFMpreg.find_start_codes(self.buf):
@@ -905,8 +930,9 @@ class RIFFModule(module.RuminantModule):
                         chunk["data"]["block-alignment"] = self.buf.ru16l()
                         chunk["data"]["bits-per-sample"] = self.buf.ru16l()
 
-                        codec_data_size = self.buf.ru16l()
-                        chunk["data"]["codec-data-size"] = codec_data_size
+                        if self.buf.hasunit(2):
+                            codec_data_size = self.buf.ru16l()
+                            chunk["data"]["codec-data-size"] = codec_data_size
                     case _:
                         chunk["data"]["unknown-type"] = True
 
@@ -1041,13 +1067,22 @@ class RIFFModule(module.RuminantModule):
 
                     while self.buf.unit:
                         chunk["data"]["chunks"].append(self.read_chunk())
-            case "data" | "JUNK" | "idx1" | "indx" | "ix00" | "ix01":
+            case "data" | "JUNK" | "idx1" | "indx":
                 pass
             case _:
-                chunk["data"]["unknown"] = True
+                if len(typ) == 4 and typ[:2] == "ix" and typ[2].isdigit() and typ[3].isdigit():
+                    chunk["data"]["longs-per-entry"] = self.buf.ru16l()
+                    chunk["data"]["index-subtype"] = self.buf.ru8l()
+                    chunk["data"]["index-type"] = self.buf.ru8l()
+                    chunk["data"]["entry-count"] = self.buf.ru32l()
+                    chunk["data"]["chunk-id"] = self.buf.rs(4)
+                    chunk["data"]["base"] = self.buf.ru64l()
+                    chunk["data"]["reserved"] = self.buf.ru32l()
+                else:
+                    chunk["data"]["unknown"] = True
 
-                with self.buf.subunit():
-                    chunk["data"]["blob"] = chew(self.buf, blob_mode=True)
+                    with self.buf.subunit():
+                        chunk["data"]["blob"] = chew(self.buf, blob_mode=True)
 
         self.buf.skipunit()
         self.buf.popunit()

@@ -430,3 +430,63 @@ class BtrfsSteamModule(module.RuminantModule):
             meta["commands"].append(cmd)
 
         return meta
+
+
+@module.register
+class SquashFsModule(module.RuminantModule):
+    desc = "SquashFS files."
+    dev = True
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(4) == b"hsqs"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "squashfs"
+
+        self.buf.skip(4)
+        meta["superblock"] = {}
+        meta["superblock"]["inode-count"] = self.buf.ru32l()
+        meta["superblock"]["modification-time"] = utils.unix_to_date(self.buf.ru32l())
+        meta["superblock"]["block-size"] = self.buf.ru32l()
+        meta["superblock"]["frag-count"] = self.buf.ru32l()
+        meta["superblock"]["compressor"] = utils.unraw(
+            self.buf.ru16l(),
+            2,
+            {0x0001: "GZIP", 0x0002: "LZMA", 0x0003: "LZO", 0x0004: "XZ", 0x0005: "LZ4", 0x0006: "ZSTD"},
+            True,
+        )
+        meta["superblock"]["block-log"] = self.buf.ru16l()
+        meta["superblock"][""] = utils.unpack_flags(
+            self.buf.ru16l(),
+            (
+                (0, "uncompressed-inodes"),
+                (1, "uncompressed-data-blocks"),
+                (3, "uncompressed-fragments"),
+                (4, "fragments-unused"),
+                (5, "always-generate-fragments"),
+                (6, "data-deduped"),
+                (7, "nfs-export-table"),
+                (8, "uncompressed-xattrs"),
+                (9, "no-xattrs"),
+                (10, "compressor-options"),
+                (11, "uncompressed-id-table"),
+            ),
+        )
+        meta["superblock"]["id-count"] = self.buf.ru16l()
+        meta["superblock"]["version-major"] = self.buf.ru16l()
+        meta["superblock"]["version-minor"] = self.buf.ru16l()
+        meta["superblock"]["root-inode"] = self.buf.ru64l()
+        meta["superblock"]["bytes-used"] = self.buf.ru64l()
+        meta["superblock"]["id-table"] = self.buf.ri64l()
+        meta["superblock"]["xattr-table"] = self.buf.ri64l()
+        meta["superblock"]["inode-table"] = self.buf.ri64l()
+        meta["superblock"]["dir-table"] = self.buf.ri64l()
+        meta["superblock"]["frag-table"] = self.buf.ri64l()
+        meta["superblock"]["export-table"] = self.buf.ri64l()
+
+        self.buf.seek(0)
+        self.buf.seek(min(meta["superblock"]["bytes-used"], self.buf.available()))
+
+        return meta
