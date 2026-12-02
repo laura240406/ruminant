@@ -2942,21 +2942,22 @@ class MatroskaModule(module.RuminantModule):
 
                         self.buf.sapunit()
                 case "V_MPEG2":
-                    with self.buf:
-                        self.buf.seek(codec_privates[stream["id"]]["data-offset"])
-                        self.buf.pasunit(codec_privates[stream["id"]]["length"])
+                    if stream["id"] in codec_privates:
+                        with self.buf:
+                            self.buf.seek(codec_privates[stream["id"]]["data-offset"])
+                            self.buf.pasunit(codec_privates[stream["id"]]["length"])
 
-                        parsed["packets"] = []
-                        for offset, length in FFMpreg.find_start_codes(self.buf):
-                            self.buf.seek(offset)
-                            self.buf.pasunit(length)
+                            parsed["packets"] = []
+                            for offset, length in FFMpreg.find_start_codes(self.buf):
+                                self.buf.seek(offset)
+                                self.buf.pasunit(length)
 
-                            parsed["packets"].append(FFMpreg.read_mpeg2_packet(self.buf))
+                                parsed["packets"].append(FFMpreg.read_mpeg2_packet(self.buf))
 
+                                self.buf.sapunit()
+
+                            codec_privates[stream["id"]]["parsed"] = parsed
                             self.buf.sapunit()
-
-                        codec_privates[stream["id"]]["parsed"] = parsed
-                        self.buf.sapunit()
 
                     stream["samples"] = {}
 
@@ -3038,7 +3039,6 @@ class MatroskaModule(module.RuminantModule):
                         stream["samples"][index] = FFMpreg.read_wvtt_packet(self.buf)
 
                         self.buf.sapunit()
-                # BOOK New MKV handler
                 case "V_MPEG4/ISO/ASP":
                     with self.buf:
                         self.buf.seek(codec_privates[stream["id"]]["data-offset"])
@@ -3070,6 +3070,7 @@ class MatroskaModule(module.RuminantModule):
                             stream["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf))
 
                             self.buf.sapunit()
+                # BOOK New MKV handler
                 case _:
                     if stream["id"] in codec_privates:
                         with self.buf:
