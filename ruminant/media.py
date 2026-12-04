@@ -3621,27 +3621,32 @@ class FFMpreg(object):
                     frame["payload"] = buf.rh(buf.unit)
             case "video-object-layer-start":
                 frame["random-accessible-vol"] = buf.rb(1)
-                frame["video-object-type-indication"] = utils.unraw(buf.rb(8), 1, {
-                    0x00: "Reserved",
-                    0x01: "Simple Object Type",
-                    0x02: "Simple Scalable Object Type",
-                    0x03: "Core Object Type",
-                    0x04: "Main Object Type",
-                    0x05: "N-bit Object Type",
-                    0x06: "Basic Anim. 2D Texture",
-                    0x07: "Anim. 2D Mesh",
-                    0x08: "Simple Face",
-                    0x09: "Still Scalable Texture",
-                    0x0a: "Advanced Real Time Simple",
-                    0x0b: "Core Scalable",
-                    0x0c: "Advanced Coding Efficiency",
-                    0x0d: "Advanced Scalable Texture",
-                    0x0e: "Simple FBA",
-                    0x0f: "Simple Studio",
-                    0x10: "Core Studio",
-                    0x11: "Advanced Simple",
-                    0x12: "Fine Granularity Scalable"
-                }, True)
+                frame["video-object-type-indication"] = utils.unraw(
+                    buf.rb(8),
+                    1,
+                    {
+                        0x00: "Reserved",
+                        0x01: "Simple Object Type",
+                        0x02: "Simple Scalable Object Type",
+                        0x03: "Core Object Type",
+                        0x04: "Main Object Type",
+                        0x05: "N-bit Object Type",
+                        0x06: "Basic Anim. 2D Texture",
+                        0x07: "Anim. 2D Mesh",
+                        0x08: "Simple Face",
+                        0x09: "Still Scalable Texture",
+                        0x0a: "Advanced Real Time Simple",
+                        0x0b: "Core Scalable",
+                        0x0c: "Advanced Coding Efficiency",
+                        0x0d: "Advanced Scalable Texture",
+                        0x0e: "Simple FBA",
+                        0x0f: "Simple Studio",
+                        0x10: "Core Studio",
+                        0x11: "Advanced Simple",
+                        0x12: "Fine Granularity Scalable",
+                    },
+                    True,
+                )
 
                 if frame["video-object-type-indication"] == "Fine Granularity Scalable":
                     frame["fgs_layer_type"] = buf.rb(2)

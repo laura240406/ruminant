@@ -2390,3 +2390,282 @@ class CTIEModule(module.RuminantModule):
         meta["claims"] = "\n".join(content[1:]).split("&&")
 
         return meta
+
+
+@module.register
+class FlpModule(module.RuminantModule):
+    desc = "FL Studio project files.\nYes I'm transfem :3"
+    # value names and types are from https://github.com/demberto/PyFLP
+    TYPES = {
+        0x00: ("IsEnabled", "bool"),
+        0x02: ("_VolByte", "u8"),
+        0x03: ("_PanByte", "u8"),
+        0x09: ("LoopActive", "bool"),
+        0x0a: ("ShowInfo", "bool"),
+        0x0b: ("Swing", "u8"),
+        0x0c: ("_Volume", "u8"),
+        0x0d: ("_FitToSteps", "u8"),
+        0x0f: ("Zipped", "bool"),
+        0x11: ("TimeSigNum", "u8"),
+        0x12: ("TimeSigBeat", "u8"),
+        0x14: ("PingPongLoop", "bool"),
+        0x15: ("Type", "u8"),
+        0x16: ("RoutedTo", "i8"),
+        0x17: ("PanLaw", "u8"),
+        0x1a: ("Looped", "bool"),
+        0x1c: ("Licensed", "bool"),
+        0x1d: ("APDC", "bool"),
+        0x1e: ("PlayTruncatedNotes", "bool"),
+        0x20: ("IsLocked", "bool"),
+        0x21: ("Numerator", "u8"),
+        0x22: ("Denominator", "u8"),
+        0x40: ("New", "u16"),
+        0x41: ("New", "u16"),
+        0x42: ("_TempoCoarse", "u16"),
+        0x43: ("CurrentlySelected", "u16"),
+        0x45: ("FreqTilt", "u16"),
+        0x46: ("FXFlags", "u16"),
+        0x47: ("Cutoff", "u16"),
+        0x48: ("_VolWord", "u16"),
+        0x49: ("_PanWord", "u16"),
+        0x4a: ("Preamp", "u16"),
+        0x4b: ("FadeOut", "u16"),
+        0x4c: ("FadeIn", "u16"),
+        0x50: ("Pitch", "i16"),
+        0x53: ("Resonance", "u16"),
+        0x55: ("StereoDelay", "u16"),
+        0x56: ("Pogo", "u16"),
+        0x59: ("TimeShift", "u16"),
+        0x5d: ("_TempoFine", "u16"),
+        0x5e: ("Children", "u16"),
+        0x5f: ("Icon", "i16"),
+        0x61: ("Swing", "u16"),
+        0x62: ("Index", "u16"),
+        0x63: ("New", "u16"),
+        0x64: ("Current", "u16"),
+        0x80: ("Color", "struct"),
+        0x83: ("RingMod", "struct"),
+        0x84: ("CutGroup", "struct"),
+        0x85: ("WindowHeight", "u32"),
+        0x87: ("RootNote", "u32"),
+        0x8a: ("DelayModXY", "struct"),
+        0x8b: ("Reverb", "u32"),
+        0x8c: ("_StretchTime", "f32"),
+        0x8e: ("FineTune", "i32"),
+        0x8f: ("SamplerFlags", "u32"),
+        0x90: ("LayerFlags", "u32"),
+        0x91: ("GroupNum", "i32"),
+        0x92: ("CurGroupId", "i32"),
+        0x93: ("Output", "i32"),
+        0x94: ("Position", "u32"),
+        0x95: ("Color", "struct"),
+        0x96: ("Color", "struct"),
+        0x98: ("_LoopPos", "struct"),
+        0x99: ("AUSampleRate", "u32"),
+        0x9a: ("Input", "i32"),
+        0x9b: ("Icon", "u32"),
+        0x9c: ("Tempo", "u32"),
+        0x9f: ("FLBuild", "u32"),
+        0xa0: ("ChannelIID", "u32"),
+        0xa1: ("_161", "i32"),
+        0xa2: ("_162", "u32"),
+        0xa4: ("Length", "u32"),
+        0xc0: ("_Name", "utf16"),
+        0xc1: ("Name", "utf16"),
+        0xc2: ("Title", "utf16"),
+        0xc3: ("Comments", "utf16"),
+        0xc4: ("SamplePath", "utf16"),
+        0xc5: ("Url", "utf16"),
+        0xc6: ("_RTFComments", "utf16"),
+        0xc7: ("FLVersion", "ascii"),
+        0xc8: ("Licensee", "utf16"),
+        0xc9: ("InternalName", "utf16"),
+        0xca: ("DataPath", "utf16"),
+        0xcb: ("Name", "utf16"),
+        0xcc: ("Name", "utf16"),
+        0xcd: ("Name", "utf16"),
+        0xce: ("Genre", "utf16"),
+        0xcf: ("Artists", "utf16"),
+        0xd1: ("Delay", "struct"),
+        0xd4: ("Wrapper", "struct"),
+        0xd5: ("Data", "struct"),
+        0xd7: ("Parameters", "struct"),
+        0xd9: ("PLSelection", "struct"),
+        0xda: ("EnvelopeLFO", "struct"),
+        0xdb: ("Levels", "struct"),
+        0xdd: ("Polyphony", "struct"),
+        0xdf: ("Controllers", "struct"),
+        0xe0: ("Notes", "struct"),
+        0xe1: ("Params", "struct"),
+        0xe2: ("MIDI", "struct"),
+        0xe3: ("Remote", "struct"),
+        0xe4: ("Tracking", "struct"),
+        0xe5: ("LevelAdjusts", "struct"),
+        0xe7: ("Name", "utf16"),
+        0xe9: ("Playlist", "struct"),
+        0xea: ("Automation", "struct"),
+        0xeb: ("Routing", "struct"),
+        0xec: ("Flags", "struct"),
+        0xed: ("Timestamp", "struct"),
+        0xee: ("Data", "struct"),
+        0xef: ("Name", "utf16"),
+        0xf1: ("Name", "utf16"),
+    }
+    NAMES = {x: y[0] for x, y in TYPES.items()}
+    FORMATS = {x: y[1] for x, y in TYPES.items()}
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(4) == b"FLhd"
+
+    def read_event(self) -> dict:
+        event = {}
+        typ = self.buf.ru8()
+        # https://www.scribd.com/document/668047685/FLP-Format-v11
+        event["name"] = utils.unraw(
+            typ,
+            1,
+            self.NAMES,
+            True,
+        )
+        event["type"] = utils.unraw(
+            typ,
+            1,
+            self.FORMATS,
+            True,
+        )
+
+        if typ < 64:
+            event["length"] = 1
+        elif typ < 128:
+            event["length"] = 2
+        elif typ < 192:
+            event["length"] = 4
+        else:
+            event["length"] = self.buf.ruleb()
+
+        self.buf.pasunit(event["length"])
+
+        match event["type"]:
+            case "ascii":
+                event["value"] = self.buf.rs(self.buf.unit)
+            case "utf16":
+                event["value"] = self.buf.rs(self.buf.unit, "utf-16")
+            case "bool":
+                event["value"] = bool(self.buf.ru8())
+            case "u8":
+                event["value"] = self.buf.ru8()
+            case "u16":
+                event["value"] = self.buf.ru16l()
+            case "u32":
+                event["value"] = self.buf.ru32l()
+            case "i8":
+                event["value"] = self.buf.ri8()
+            case "i16":
+                event["value"] = self.buf.ri16l()
+            case "i32":
+                event["value"] = self.buf.ri32l()
+            case "struct":
+                match event["name"]:
+                    case "Timestamp":
+                        event["value"] = {
+                            "created-on": self.buf.rf64l(),
+                            "time-spent": self.buf.rf64l(),
+                        }
+                    case "Notes":
+                        event["value"] = []
+                        while self.buf.hasunit():
+                            event["value"].append({
+                                "position": self.buf.ru32l(),
+                                "flags": self.buf.ru16l(),
+                                "rack-channel": self.buf.ru16l(),
+                                "length": self.buf.ru32l(),
+                                "key": self.buf.ru16l(),
+                                "group": self.buf.ru16l(),
+                                "fine-pitch": self.buf.ru8(),
+                                "u1": self.buf.ru8(),
+                                "release": self.buf.ru8(),
+                                "midi-channel": self.buf.ru8(),
+                                "pan": self.buf.ru8(),
+                                "velocity": self.buf.ru8(),
+                                "mod-x": self.buf.ru8(),
+                                "mod-y": self.buf.ru8(),
+                            })
+                    case "Wrapper":
+                        event["value"] = {}
+                        if self.buf.hasunit(16):
+                            event["value"]["u1"] = self.buf.rh(16)
+                        if self.buf.hasunit(2):
+                            event["value"]["flags"] = self.buf.ru16l()
+                        if self.buf.hasunit(2):
+                            event["value"]["u2"] = self.buf.rh(2)
+                        if self.buf.hasunit(1):
+                            event["value"]["page"] = self.buf.ru8()
+                        if self.buf.hasunit(23):
+                            event["value"]["u3"] = self.buf.rh(23)
+                        if self.buf.hasunit(4):
+                            event["value"]["width"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["height"] = self.buf.ru32l()
+                    case "Color":
+                        event["value"] = {"r": self.buf.ru8(), "g": self.buf.ru8(), "b": self.buf.ru8(), "a": self.buf.ru8()}
+                    case "Data":
+                        with self.buf.subunit():
+                            event["value"] = chew(self.buf)
+                    case "Delay":
+                        event["value"] = {}
+                        if self.buf.hasunit():
+                            event["value"]["feedback"] = self.buf.ru32l()
+                        if self.buf.hasunit():
+                            event["value"]["pan"] = self.buf.ri32l()
+                        if self.buf.hasunit():
+                            event["value"]["pitch-shift"] = self.buf.ri32l()
+                        if self.buf.hasunit():
+                            event["value"]["echoes"] = self.buf.ru32l()
+                        if self.buf.hasunit():
+                            event["value"]["time"] = self.buf.ru32l()
+                    case "DelayModXY" | "RingMod" | "CutGroup":
+                        event["value"] = (self.buf.ru16l(), self.buf.ru16l())
+                    case _:
+                        event["value"] = self.buf.rh(self.buf.unit)
+                        event["unknown"] = True
+            case _:
+                event["value"] = self.buf.rh(self.buf.unit)
+                event["unknown"] = True
+
+        self.buf.sapunit()
+        return event
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "flp"
+
+        self.buf.skip(4)
+        meta["header"] = {}
+        meta["header"]["size"] = self.buf.ru32l()
+
+        self.buf.pasunit(meta["header"]["size"])
+
+        meta["header"]["format"] = self.buf.ru16l()
+        meta["header"]["channel-count"] = self.buf.ru16l()
+        meta["header"]["pulses-per-quarter"] = self.buf.ru16l()
+
+        self.buf.sapunit()
+
+        meta["chunks"] = []
+        while self.buf.peek(4) == b"FLdt":
+            chunk: dict = {}
+            self.buf.skip(4)
+            chunk["size"] = self.buf.ru32l()
+
+            self.buf.pasunit(chunk["size"])
+
+            chunk["events"] = []
+            while self.buf.hasunit():
+                chunk["events"].append(self.read_event())
+
+            self.buf.sapunit()
+
+            meta["chunks"].append(chunk)
+
+        return meta
