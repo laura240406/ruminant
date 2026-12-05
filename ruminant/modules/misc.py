@@ -2611,21 +2611,71 @@ class FlpModule(module.RuminantModule):
                         event["value"] = {"r": self.buf.ru8(), "g": self.buf.ru8(), "b": self.buf.ru8(), "a": self.buf.ru8()}
                     case "Data":
                         with self.buf.subunit():
-                            event["value"] = chew(self.buf)
+                            event["value"] = chew(self.buf, blob_mode=True)
                     case "Delay":
                         event["value"] = {}
-                        if self.buf.hasunit():
+                        if self.buf.hasunit(4):
                             event["value"]["feedback"] = self.buf.ru32l()
-                        if self.buf.hasunit():
+                        if self.buf.hasunit(4):
                             event["value"]["pan"] = self.buf.ri32l()
-                        if self.buf.hasunit():
+                        if self.buf.hasunit(4):
                             event["value"]["pitch-shift"] = self.buf.ri32l()
-                        if self.buf.hasunit():
+                        if self.buf.hasunit(4):
                             event["value"]["echoes"] = self.buf.ru32l()
-                        if self.buf.hasunit():
+                        if self.buf.hasunit(4):
                             event["value"]["time"] = self.buf.ru32l()
+                    case "Levels":
+                        event["value"] = {}
+                        if self.buf.hasunit(4):
+                            event["value"]["pan"] = self.buf.ri32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["volume"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["pitch-shift"] = self.buf.ri32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["filter-mod-x"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["filter-mod-y"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["filter-type"] = utils.unraw(
+                                self.buf.ru32l(),
+                                4,
+                                {
+                                    0x00000000: "FastLP",
+                                    0x00000001: "LP",
+                                    0x00000002: "BP",
+                                    0x00000003: "HP",
+                                    0x00000004: "BS",
+                                    0x00000005: "LPx2",
+                                    0x00000006: "SVFLP",
+                                    0x00000007: "SVFLPx2",
+                                },
+                                True,
+                            )
+                    case "LevelAdjusts":
+                        event["value"] = {}
+                        if self.buf.hasunit(4):
+                            event["value"]["pan"] = self.buf.ri32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["volume"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["u1"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["mod-x"] = self.buf.ri32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["mod-y"] = self.buf.ri32l()
+                    case "Polyphony":
+                        event["value"] = {}
+                        if self.buf.hasunit(4):
+                            event["value"]["max"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["slide"] = self.buf.ru32l()
+                        if self.buf.hasunit():
+                            event["value"]["flags"] = utils.unpack_flags(self.buf.ru8(), ((0, "mono"), (1, "porta")))
                     case "DelayModXY" | "RingMod" | "CutGroup":
                         event["value"] = (self.buf.ru16l(), self.buf.ru16l())
+                    case "MIDI":
+                        event["value"] = self.buf.rh(self.buf.unit)
                     case _:
                         event["value"] = self.buf.rh(self.buf.unit)
                         event["unknown"] = True
