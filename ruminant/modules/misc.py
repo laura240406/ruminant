@@ -2672,6 +2672,16 @@ class FlpModule(module.RuminantModule):
                             event["value"]["slide"] = self.buf.ru32l()
                         if self.buf.hasunit():
                             event["value"]["flags"] = utils.unpack_flags(self.buf.ru8(), ((0, "mono"), (1, "porta")))
+                    case "Tracking":
+                        event["value"] = {}
+                        if self.buf.hasunit(4):
+                            event["value"]["middle-value"] = self.buf.ru32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["pan"] = self.buf.ri32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["mod-x"] = self.buf.ri32l()
+                        if self.buf.hasunit(4):
+                            event["value"]["mod-y"] = self.buf.ri32l()
                     case "DelayModXY" | "RingMod" | "CutGroup":
                         event["value"] = (self.buf.ru16l(), self.buf.ru16l())
                     case "MIDI":
