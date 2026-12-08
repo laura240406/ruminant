@@ -1519,6 +1519,15 @@ class BitcoinBlockModule(module.RuminantModule):
             script["type"] = "hogex-peg-in"
             script["parsed"] = {}
             script["parsed"]["mw-output-id"] = ops[1][1:-1]
+        elif (
+            not is_coinbase
+            and len(ops) == 7
+            and len(ops[0]) in (68, 132)
+            and ops[1:] == ["OP_CHECKSIG", "OP_IFDUP", "OP_NOTIF", "OP_16", "OP_CHECKSEQUENCEVERIFY", "OP_ENDIF"]
+        ):
+            script["type"] = "swept-lightning-anchor"
+            script["parsed"] = {}
+            script["parsed"]["spend-key"] = self.unpack_key(bytes.fromhex(ops[0][1:-1]))
         elif len(ops) == 0 and len(segwit_stack) > 0:
             if len(segwit_stack) == 2 and segwit_stack[0].startswith("30") and len(segwit_stack[1]) == 66:
                 script["type"] = "p2wpkh-sig"
@@ -1573,6 +1582,10 @@ class BitcoinBlockModule(module.RuminantModule):
                         script["parsed"]["inputs"].append(i)
 
                 script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
+        elif len(ops) > 1 and ops[0] == "OP_RETURN":
+            script["type"] = "op-return"
+        elif not is_coinbase:
+            script["type"] = "unknown"
 
         return script
 
