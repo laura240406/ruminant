@@ -22,6 +22,9 @@ with open(os.path.join(os.path.dirname(__file__), "oids.txt"), "r") as file:
 
     # build the hierachy
     for row in rows:
+        if row[0].strip() == "":
+            continue
+
         key = [int(x) for x in row[0].split(".")]
 
         root = OIDS
