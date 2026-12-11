@@ -988,6 +988,26 @@ class EfiSignatureListModule(module.RuminantModule):
 class BitcoinBlockModule(module.RuminantModule):
     desc = "Bitcoin/Litecoin block files. Run your node with blocksxor=0 or decrypt manually."
 
+    NUMBER_OPS = (
+        "OP_0",
+        "OP_1",
+        "OP_2",
+        "OP_3",
+        "OP_4",
+        "OP_5",
+        "OP_6",
+        "OP_7",
+        "OP_8",
+        "OP_9",
+        "OP_10",
+        "OP_11",
+        "OP_12",
+        "OP_13",
+        "OP_14",
+        "OP_15",
+        "OP_16",
+    )
+
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
         return buf.peek(4) in (b"\xf9\xbe\xb4\xd9", b"\xfb\xc0\xb6\xdb")
@@ -1385,21 +1405,6 @@ class BitcoinBlockModule(module.RuminantModule):
             script["parsed"] = {}
             script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
             script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
-        elif not is_input and len(ops) == 6 and ops[0] == "OP_2" and ops[4] == "OP_3" and ops[5] == "OP_CHECKMULTISIG":
-            script["type"] = "2/3-multisig"
-            script["parsed"] = {}
-            script["parsed"]["keys"] = [
-                self.unpack_key(bytes.fromhex(ops[1][1:-1])),
-                self.unpack_key(bytes.fromhex(ops[2][1:-1])),
-                self.unpack_key(bytes.fromhex(ops[3][1:-1])),
-            ]
-        elif not is_input and len(ops) == 5 and ops[0] == "OP_2" and ops[3] == "OP_2" and ops[4] == "OP_CHECKMULTISIG":
-            script["type"] = "2/2-multisig"
-            script["parsed"] = {}
-            script["parsed"]["keys"] = [
-                self.unpack_key(bytes.fromhex(ops[1][1:-1])),
-                self.unpack_key(bytes.fromhex(ops[2][1:-1])),
-            ]
         elif (
             not is_coinbase
             and is_input
@@ -1584,21 +1589,6 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
         elif len(ops) > 1 and ops[0] == "OP_RETURN":
             script["type"] = "op-return"
-        elif (
-            not is_coinbase
-            and len(ops) == 5
-            and ops[0] == "OP_1"
-            and ops[1][0] == "<"
-            and ops[2][0] == "<"
-            and ops[3] == "OP_2"
-            and ops[4] == "OP_CHECKMULTISIG"
-        ):
-            script["type"] = "1/2-multisig"
-            script["parsed"] = {}
-            script["parsed"]["keys"] = [
-                self.unpack_key(bytes.fromhex(ops[1][1:-1])),
-                self.unpack_key(bytes.fromhex(ops[2][1:-1])),
-            ]
         elif not is_coinbase and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
             script["type"] = "p2sh-p2wpkh"
             script["parsed"] = {}
@@ -1626,7 +1616,22 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"] = {}
                 script["parsed"]["script"] = p2sh_script
             except Exception:
-                script["type"] = "unknown"
+                pass
+        elif (
+            not is_coinbase
+            and len(ops) >= 5
+            and ops[0] in self.NUMBER_OPS
+            and ops[-2] in self.NUMBER_OPS
+            and ops[-1] == "OP_CHECKMULTISIG"
+        ):
+            script["type"] = "multisig"
+            script["parsed"] = {}
+            script["parsed"]["n"] = int(ops[0][3:])
+            script["parsed"]["m"] = int(ops[-2][3:])
+            script["parsed"]["keys"] = [self.unpack_key(bytes.fromhex(x[1:-1])) for x in ops[1:-2]]
+
+        if "type" not in script:
+            script["type"] = "unknown"
 
         return script
 
