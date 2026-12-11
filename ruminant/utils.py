@@ -302,6 +302,9 @@ def stream_bzip2(src, dst, compressed_size, chunk_size=1 << 24):
 
     while remaining > 0:
         chunk = src.read(min(chunk_size, remaining))
+        if len(chunk) == 0:
+            break
+
         dst.write(decompressor.decompress(chunk))
         remaining -= len(chunk)
 
@@ -314,6 +317,9 @@ def stream_generic(decompressor, src, dst, compressed_size, chunk_size=1 << 24):
 
     while remaining > 0:
         chunk = src.read(min(chunk_size, remaining))
+        if len(chunk) == 0:
+            break
+
         dst.write(decompressor.decompress(chunk))
         remaining -= len(chunk)
 
@@ -327,6 +333,9 @@ def stream_zlib(src, dst, compressed_size, chunk_size=1 << 24, revert=False):
 
     while remaining > 0:
         chunk = src.read(min(chunk_size, remaining))
+        if len(chunk) == 0:
+            break
+
         dst.write(decompressor.decompress(chunk))
         remaining -= len(chunk)
 
@@ -345,6 +354,9 @@ def stream_xz(src, dst, compressed_size, chunk_size=1 << 24):
 
     while remaining > 0:
         chunk = src.read(min(chunk_size, remaining))
+        if len(chunk) == 0:
+            break
+
         dst.write(decompressor.decompress(chunk))
         remaining -= len(chunk)
 

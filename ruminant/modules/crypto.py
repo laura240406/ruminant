@@ -1584,8 +1584,49 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
         elif len(ops) > 1 and ops[0] == "OP_RETURN":
             script["type"] = "op-return"
-        elif not is_coinbase:
-            script["type"] = "unknown"
+        elif (
+            not is_coinbase
+            and len(ops) == 5
+            and ops[0] == "OP_1"
+            and ops[1][0] == "<"
+            and ops[2][0] == "<"
+            and ops[3] == "OP_2"
+            and ops[4] == "OP_CHECKMULTISIG"
+        ):
+            script["type"] = "1/2-multisig"
+            script["parsed"] = {}
+            script["parsed"]["keys"] = [
+                self.unpack_key(bytes.fromhex(ops[1][1:-1])),
+                self.unpack_key(bytes.fromhex(ops[2][1:-1])),
+            ]
+        elif not is_coinbase and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
+            script["type"] = "p2sh-p2wpkh"
+            script["parsed"] = {}
+            script["parsed"]["public-key-hash"] = ops[0][5:-1]
+            script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
+            script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
+        elif not is_coinbase and len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020" and len(segwit_stack) >= 1:
+            script["type"] = "p2sh-p2wsh"
+            script["parsed"] = {}
+            script["parsed"]["script"] = self.disassemble_script(
+                bytes.fromhex(segwit_stack[-1]), False, False, segwit_stack[:-1], False
+            )
+        elif len(ops) == 0:
+            script["type"] = "empty"
+        elif not is_coinbase and is_input:
+            try:
+                assert len(ops) > 1
+                assert ops[0] == "OP_0"
+                for op in ops[1:]:
+                    assert op[0] == "<"
+
+                p2sh_script = self.disassemble_script(bytes.fromhex(ops[-1][1:-1]), False, False, [], False)
+                assert p2sh_script["type"] != "unknown"
+                script["type"] = "p2sh-redeem"
+                script["parsed"] = {}
+                script["parsed"]["script"] = p2sh_script
+            except Exception:
+                script["type"] = "unknown"
 
         return script
 

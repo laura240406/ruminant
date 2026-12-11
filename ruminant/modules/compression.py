@@ -111,7 +111,11 @@ class GzipModule(module.RuminantModule):
             decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
 
             while not decompressor.eof:
-                fd.write(decompressor.decompress(self.buf.read(min(1 << 24, self.buf.available()))))
+                chunk = self.buf.read(min(1 << 24, self.buf.available()))
+                if len(chunk) == 0:
+                    break
+
+                fd.write(decompressor.decompress(chunk))
 
             self.buf.seek(-len(decompressor.unused_data), 1)
 
