@@ -1143,7 +1143,13 @@ class BitcoinBlockModule(module.RuminantModule):
             return {"type": "blocks", "value": time & 0xffff}
 
     def disassemble_script(
-        self, scr: bytes, is_coinbase: bool, is_input: bool, segwit_stack: list[str], taproot: bool = False
+        self,
+        scr: bytes,
+        is_coinbase: bool,
+        is_input: bool,
+        segwit_stack: list[str],
+        taproot: bool = False,
+        strict: bool = False,
     ) -> dict:
         ops: list = []
         buf = Buf(scr)
@@ -1383,8 +1389,34 @@ class BitcoinBlockModule(module.RuminantModule):
                         else:
                             ops.append("UNK_" + hex(op)[2:].zfill(2))
             except UnitException:
+                if strict:
+                    raise ValueError()
+
                 ops.append("ERROR")
                 break
+
+        if strict:
+            lvl = 0
+            alts = []
+            alt = False
+            for op in ops:
+                if op == "OP_IF" or op == "OP_NOTIF":
+                    lvl += 1
+                    alts.append(alt)
+                    alt = False
+                elif op == "OP_ELSE":
+                    if alt:
+                        raise ValueError()
+
+                    alt = True
+                elif op == "OP_ENDIF":
+                    alt = alts.pop()
+                    lvl -= 1
+                elif op.startswith("UNK_"):
+                    raise ValueError()
+
+            assert lvl == 0
+            assert len(alts) == 0
 
         script: dict = {}
         script["raw"] = ops
@@ -1613,7 +1645,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 )
             elif len(ops) == 0:
                 script["type"] = "empty"
-            elif len(ops) >= 5 and ops[0] in self.NUMBER_OPS and ops[-2] in self.NUMBER_OPS and ops[-1] == "OP_CHECKMULTISIG":
+            elif len(ops) >= 4 and ops[0] in self.NUMBER_OPS and ops[-2] in self.NUMBER_OPS and ops[-1] == "OP_CHECKMULTISIG":
                 script["type"] = "multisig"
                 script["parsed"] = {}
                 script["parsed"]["n"] = int(ops[0][3:])
@@ -1661,12 +1693,23 @@ class BitcoinBlockModule(module.RuminantModule):
             elif is_input:
                 try:
                     assert len(ops) > 1
-                    assert ops[0] == "OP_0"
-                    for op in ops[1:]:
-                        assert op[0] == "<"
 
-                    p2sh_script = self.disassemble_script(bytes.fromhex(ops[-1][1:-1]), False, False, [], False)
-                    assert p2sh_script["type"] != "unknown"
+                    if len(ops) == 2 and ops[0][1:3] == "30" and ops[1][1:3] in ("02", "03", "04"):
+                        assert False
+
+                    if ops[0] == "OP_0":
+                        for op in ops[1:]:
+                            assert op[0] == "<"
+                    elif ops[-2] == "OP_0":
+                        for op in ops[:-2]:
+                            assert op[0] == "<"
+
+                        assert ops[-1][0] == "<"
+                    else:
+                        for op in ops:
+                            assert op[0] == "<"
+
+                    p2sh_script = self.disassemble_script(bytes.fromhex(ops[-1][1:-1]), False, False, [], False, strict=True)
                     script["type"] = "p2sh-redeem"
                     script["parsed"] = {}
                     script["parsed"]["script"] = p2sh_script
