@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 import socket
@@ -7,21 +8,29 @@ hashes = sys.argv[1:]
 if len(hashes) == 0:
     exit(0)
 
-addr = socket.gethostbyname("seed.bitcoin.sipa.be")
+match os.environ.get("MODE", "btc"):
+    case "btc":
+        host, port, magic = "seed.bitcoin.sipa.be", 8333, b"\xf9\xbe\xb4\xd9"
+    case "ltc":
+        host, port, magic = "seed-a.litecoin.loshan.co.uk", 9333, b"\xfb\xc0\xb6\xdb"
+    case _:
+        print(f"Unknown mode {os.environ.get('MODE', 'btc')}", file=sys.stderr)
+        exit(1)
 
-print(f"[*] Connecting to {addr}", file=sys.stderr)
+addr = socket.gethostbyname(host)
+
+print(f"[*] Connecting to {addr}:{port}", file=sys.stderr)
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 sock.settimeout(3.0)
-sock.connect((addr, 8333))
-fd = sock.makefile("rb")
+sock.connect((addr, port))
 
 print("[*] Connected", file=sys.stderr)
 
 
 def send_msg(cmd, payload):
     sock.send(
-        b"\xf9\xbe\xb4\xd9"
+        magic
         + cmd.encode("ascii")
         + bytes(12 - len(cmd))
         + len(payload).to_bytes(4, "little")
@@ -31,14 +40,19 @@ def send_msg(cmd, payload):
 
 
 def recv_msg():
-    header = fd.read(24)
+    header = b""
+    while len(header) < 24:
+        header += sock.recv(24 - len(header))
 
-    assert header[:4] == b"\xf9\xbe\xb4\xd9", header
+    assert header[:4] == magic, header
     cmd = header[4:16].decode("ascii").rstrip("\x00")
     length = int.from_bytes(header[16:20], "little")
     checksum = header[20:24]
 
-    payload = fd.read(length)
+    payload = b""
+    while len(payload) < length:
+        payload += sock.recv(length - len(payload))
+
     assert hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] == checksum
     return cmd, payload
 
@@ -63,7 +77,7 @@ send_msg(
     + int(time.time()).to_bytes(8, "little")
     + (8).to_bytes(8, "little")
     + (b"\x00" * 10 + b"\xff\xff" + socket.inet_aton(addr))
-    + (8333).to_bytes(2, "big")
+    + port.to_bytes(2, "big")
     + (0).to_bytes(8, "little")
     + (b"\x00" * 10 + b"\xff\xff" + socket.inet_aton("0.0.0.0"))
     + (0).to_bytes(2, "big")
@@ -79,14 +93,6 @@ print(f"[*] Remote node's version is {int.from_bytes(payload[:4], 'little')}", f
 
 send_msg("verack", b"")
 
-while True:
-    cmd, _ = recv_msg()
-    if cmd == "alert":
-        continue
-
-    assert cmd == "verack"
-    break
-
 payload = encode_varint(len(hashes))
 for h in hashes:
     assert len(h) == 64
@@ -96,10 +102,13 @@ send_msg("getdata", payload)
 
 left = len(hashes)
 while True:
-    cmd, payload = recv_msg()
+    try:
+        cmd, payload = recv_msg()
+    except Exception:
+        break
 
     if cmd == "block":
-        sys.stdout.buffer.write(b"\xf9\xbe\xb4\xd9" + len(payload).to_bytes(4, "little") + payload)
+        sys.stdout.buffer.write(magic + len(payload).to_bytes(4, "little") + payload)
         left -= 1
         if left == 0:
             break
