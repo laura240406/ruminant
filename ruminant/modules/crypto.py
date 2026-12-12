@@ -1056,7 +1056,9 @@ class BitcoinBlockModule(module.RuminantModule):
             output: dict = {}
             output["value"] = self.buf.ru64l()
             output["scriptpubkey-length"] = self.read_cpi()
-            output["scriptpubkey"] = self.disassemble_script(self.buf.read(output["scriptpubkey-length"]), False, False, [])
+            output["scriptpubkey"] = self.disassemble_script(
+                self.buf.read(output["scriptpubkey-length"]), is_coinbase, False, []
+            )
 
             tx["outputs"].append(output)
 
@@ -1421,7 +1423,7 @@ class BitcoinBlockModule(module.RuminantModule):
         script: dict = {}
         script["raw"] = ops
 
-        if is_coinbase:
+        if is_coinbase and is_input:
             if len(ops) >= 2 and all([op[0] == "<" for op in ops]):
                 script["type"] = "coinbase"
                 script["parsed"] = {}
@@ -1430,6 +1432,10 @@ class BitcoinBlockModule(module.RuminantModule):
 
                 for op in ops[1:]:
                     script["parsed"]["extra-nonces"].append(utils.decode(bytes.fromhex(op[1:-1])))
+        elif is_coinbase and len(ops) == 2 and ops[0] == "OP_RETURN" and len(ops[1]) == 74 and ops[1][:9] == "<aa21a9ed":
+            script["type"] = "segwit-commitment"
+            script["parsed"] = {}
+            script["parsed"]["root-hash"] = ops[1][9:-1]
         else:
             if not is_input and not taproot and len(ops) == 2 and ops[0][0] == "<" and ops[1] == "OP_CHECKSIG":
                 script["type"] = "p2pk"
@@ -1631,18 +1637,26 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
             elif len(ops) > 1 and ops[0] == "OP_RETURN":
                 script["type"] = "op-return"
-            elif len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
+            elif not is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
                 script["type"] = "p2sh-p2wpkh"
                 script["parsed"] = {}
                 script["parsed"]["public-key-hash"] = ops[0][5:-1]
                 script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
                 script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
-            elif len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020" and len(segwit_stack) >= 1:
+            elif is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014":
+                script["type"] = "p2sh-p2wpkh"
+                script["parsed"] = {}
+                script["parsed"]["public-key-hash"] = ops[0][5:-1]
+            elif not is_input and len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020" and len(segwit_stack) >= 1:
                 script["type"] = "p2sh-p2wsh"
                 script["parsed"] = {}
                 script["parsed"]["script"] = self.disassemble_script(
                     bytes.fromhex(segwit_stack[-1]), False, False, segwit_stack[:-1], False
                 )
+            elif is_input and len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020":
+                script["type"] = "p2sh-p2wsh"
+                script["parsed"] = {}
+                script["parsed"]["script-hash"] = ops[0][5:-1]
             elif len(ops) == 0:
                 script["type"] = "empty"
             elif len(ops) >= 4 and ops[0] in self.NUMBER_OPS and ops[-2] in self.NUMBER_OPS and ops[-1] == "OP_CHECKMULTISIG":
@@ -1688,8 +1702,10 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"]["n"] = int(ops[-2][3:])
                 script["parsed"]["m"] = len(ops) // 2 - 1
                 script["parsed"]["keys"] = [self.unpack_key(bytes.fromhex(ops[i][1:-1])) for i in range(0, len(ops) - 2, 2)]
-            elif len(ops) == 2 and ops == ["OP_1", "<4e73>"]:
+            elif ops == ["OP_1", "<4e73>"]:
                 script["type"] = "anchor"
+            elif not is_input and ops == ["OP_1"]:
+                script["type"] = "op-true"
             elif is_input:
                 try:
                     assert len(ops) > 1
