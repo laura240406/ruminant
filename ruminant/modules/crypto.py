@@ -986,7 +986,7 @@ class EfiSignatureListModule(module.RuminantModule):
 
 @module.register
 class BitcoinBlockModule(module.RuminantModule):
-    desc = "Bitcoin/Litecoin/Bitcoin Cash block files. Run your node with blocksxor=0 or decrypt manually."
+    desc = "Bitcoin/Litecoin/Bitcoin Cash/Dogecoin block files. Run your node with blocksxor=0 or decrypt manually."
 
     NUMBER_OPS = (
         "OP_0",
@@ -1010,7 +1010,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
-        return buf.peek(4) in (b"\xf9\xbe\xb4\xd9", b"\xfb\xc0\xb6\xdb", b"\xe3\xe1\xf3\xe8")
+        return buf.peek(4) in (b"\xf9\xbe\xb4\xd9", b"\xfb\xc0\xb6\xdb", b"\xe3\xe1\xf3\xe8", b"\xc0\xc0\xc0\xc0")
 
     def read_cpi(self) -> int:
         tmp = self.buf.ru8()
@@ -1529,6 +1529,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x30" + bytes.fromhex(ops[2][1:-1]))
                 elif self.mode == "bch":
                     script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[2][1:-1]), 0, "bitcoincash")
+                elif self.mode == "doge":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x1e" + bytes.fromhex(ops[2][1:-1]))
             elif is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
                 script["type"] = "p2pkh-sig"
                 script["parsed"] = {}
@@ -1584,6 +1586,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x32" + bytes.fromhex(ops[1][1:-1]))
                 elif self.mode == "bch":
                     script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
+                elif self.mode == "doge":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x16" + bytes.fromhex(ops[1][1:-1]))
             elif (
                 not is_input
                 and self.mode == "bch"
@@ -1827,6 +1831,51 @@ class BitcoinBlockModule(module.RuminantModule):
 
         return script
 
+    def read_header(self, mode=None, difficulty=None):
+        if not mode:
+            mode = self.mode
+
+        hdr = self.buf.peek(80)
+
+        header = {}
+        header["version"] = self.buf.ru32l()
+        header["prev-hash"] = self.buf.read(32)[::-1].hex()
+        header["merkle-root"] = self.buf.read(32)[::-1].hex()
+        header["timestamp"] = utils.unix_to_date(self.buf.ru32l())
+        mantissa = self.buf.ru24l()
+        header["difficulty"] = (mantissa << (8 * (self.buf.ru8() - 3))).to_bytes(32, "big").hex()
+        header["nonce"] = self.buf.ru32l()
+
+        if difficulty is None:
+            difficulty = header["difficulty"]
+
+        header["id"] = hashlib.sha256(hashlib.sha256(hdr).digest()).digest()[::-1].hex()
+
+        if mode in ("btc", "bch"):
+            header["is-below-difficulty"] = int.from_bytes(
+                hashlib.sha256(hashlib.sha256(hdr).digest()).digest(), "little"
+            ) < int(difficulty, 16)
+        elif mode == "ltc":
+            h = hashlib.scrypt(password=hdr, salt=hdr, n=1024, r=1, p=1, dklen=32, maxmem=2 * 1024 * 1024)
+            header["pow-hash"] = h[::-1].hex()
+            header["is-below-difficulty"] = int.from_bytes(h, "little") < int(difficulty, 16)
+        elif self.mode == "doge":
+            if header["version"] & 0x00000100:
+                header["auxpow"] = {}
+                header["auxpow"]["coinbase"] = self.read_tx(True)
+                header["auxpow"]["parent-block-hash"] = self.buf.rh(32)
+                count = self.read_cpi()
+                header["auxpow"]["coinbase-auth"] = self.buf.rh((32 * count) + 4)
+                count = self.read_cpi()
+                header["auxpow"]["auxchain-auth"] = self.buf.rh((32 * count) + 4)
+                header["parent-header"] = self.read_header(mode="ltc", difficulty=difficulty)
+            else:
+                h = hashlib.scrypt(password=hdr, salt=hdr, n=1024, r=1, p=1, dklen=32, maxmem=2 * 1024 * 1024)
+                header["pow-hash"] = h[::-1].hex()
+                header["is-below-difficulty"] = int.from_bytes(h, "little") < int(difficulty, 16)
+
+        return header
+
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
 
@@ -1840,31 +1889,14 @@ class BitcoinBlockModule(module.RuminantModule):
             case "e3e1f3e8":
                 self.mode = "bch"
                 meta["type"] = "bitcoin-cash-block"
+            case "c0c0c0c0":
+                self.mode = "doge"
+                meta["type"] = "dogecoin-block"
 
         meta["length"] = self.buf.ru32l()
         self.buf.pasunit(meta["length"])
 
-        hdr = self.buf.peek(80)
-
-        meta["header"] = {}
-        meta["header"]["version"] = self.buf.ru32l()
-        meta["header"]["prev-hash"] = self.buf.read(32)[::-1].hex()
-        meta["header"]["merkle-root"] = self.buf.read(32)[::-1].hex()
-        meta["header"]["timestamp"] = utils.unix_to_date(self.buf.ru32l())
-        mantissa = self.buf.ru24l()
-        meta["header"]["difficulty"] = (mantissa << (8 * (self.buf.ru8() - 3))).to_bytes(32, "big").hex()
-        meta["header"]["nonce"] = self.buf.ru32l()
-
-        meta["header"]["id"] = hashlib.sha256(hashlib.sha256(hdr).digest()).digest()[::-1].hex()
-
-        if self.mode in ("btc", "bch"):
-            meta["header"]["is-below-difficulty"] = int.from_bytes(
-                hashlib.sha256(hashlib.sha256(hdr).digest()).digest(), "little"
-            ) < int(meta["header"]["difficulty"], 16)
-        elif self.mode == "ltc":
-            h = hashlib.scrypt(password=hdr, salt=hdr, n=1024, r=1, p=1, dklen=32, maxmem=2 * 1024 * 1024)
-            meta["header"]["pow-hash"] = h[::-1].hex()
-            meta["header"]["is-below-difficulty"] = int.from_bytes(h, "little") < int(meta["header"]["difficulty"], 16)
+        meta["header"] = self.read_header()
 
         meta["transaction-count"] = self.read_cpi()
         meta["transactions"] = []

@@ -10,11 +10,13 @@ if len(hashes) == 0:
 
 match os.environ.get("MODE", "btc"):
     case "btc":
-        host, port, magic, block_type = "seed.bitcoin.sipa.be", 8333, b"\xf9\xbe\xb4\xd9", (1 << 30) | 2
+        host, port, magic, version, block_type = "seed.bitcoin.sipa.be", 8333, b"\xf9\xbe\xb4\xd9", 70015, (1 << 30) | 2
     case "ltc":
-        host, port, magic, block_type = "seed-a.litecoin.loshan.co.uk", 9333, b"\xfb\xc0\xb6\xdb", (1 << 30) | 2
+        host, port, magic, version, block_type = "seed-a.litecoin.loshan.co.uk", 9333, b"\xfb\xc0\xb6\xdb", 70015, (1 << 30) | 2
     case "bch":
-        host, port, magic, block_type = "seed.flowee.cash", 8333, b"\xe3\xe1\xf3\xe8", 2
+        host, port, magic, version, block_type = "seed.flowee.cash", 8333, b"\xe3\xe1\xf3\xe8", 70000, 2
+    case "doge":
+        host, port, magic, version, block_type = "seed.multidoge.org", 22556, b"\xc0\xc0\xc0\xc0", 70015, 2
     case _:
         print(f"Unknown mode {os.environ.get('MODE', 'btc')}", file=sys.stderr)
         exit(1)
@@ -74,7 +76,7 @@ def encode_varint(i):
 
 send_msg(
     "version",
-    (70000).to_bytes(4, "little")
+    version.to_bytes(4, "little")
     + (8).to_bytes(8, "little")
     + int(time.time()).to_bytes(8, "little")
     + (8).to_bytes(8, "little")
@@ -88,10 +90,6 @@ send_msg(
     + (0).to_bytes(4, "little")
     + b"\x00",
 )
-
-cmd, payload = recv_msg()
-assert cmd == "version"
-print(f"[*] Remote node's version is {int.from_bytes(payload[:4], 'little')}", file=sys.stderr)
 
 send_msg("verack", b"")
 
@@ -116,5 +114,9 @@ while True:
             break
     elif cmd == "ping":
         send_msg("pong", payload)
+    elif cmd in ("alert", "verack", "addr", "version", "sendheaders", "sendcmpct", "feefilter"):
+        pass
+    else:
+        print(f"[*] Unknown cmd: {cmd} {payload.hex()}", file=sys.stderr)
 
 sock.close()
