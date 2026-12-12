@@ -1108,7 +1108,9 @@ class BitcoinBlockModule(module.RuminantModule):
         return tx
 
     def unpack_key(self, key: bytes) -> dict:
-        if key[0] == 0x02:
+        if len(key) == 32:
+            return {"type": "schnorr-compressed", "x": int.from_bytes(key)}
+        elif key[0] == 0x02:
             return {"type": "compressed", "x": int.from_bytes(key[1:33]), "y": "even"}
         elif key[0] == 0x03:
             return {"type": "compressed", "x": int.from_bytes(key[1:33]), "y": "odd"}
@@ -1120,6 +1122,25 @@ class BitcoinBlockModule(module.RuminantModule):
             }
         else:
             raise ValueError(f"Unknown key format {key[0]}")
+
+    def decode_csv(self, time: int) -> dict:
+        if time & 0x00400000:
+            val: dict = {"type": "time", "value": {}}
+            t = 512 * (time & 0xffff)
+            val["value"]["seconds"] = t % 60
+            t //= 60
+            if t:
+                val["value"]["minutes"] = t % 60
+                t //= 60
+            if t:
+                val["value"]["hours"] = t % 24
+                t //= 24
+            if t:
+                val["value"]["days"] = t
+
+            return val
+        else:
+            return {"type": "blocks", "value": time & 0xffff}
 
     def disassemble_script(
         self, scr: bytes, is_coinbase: bool, is_input: bool, segwit_stack: list[str], taproot: bool = False
@@ -1368,270 +1389,292 @@ class BitcoinBlockModule(module.RuminantModule):
         script: dict = {}
         script["raw"] = ops
 
-        if is_coinbase and len(ops) >= 2 and all([op[0] == "<" for op in ops]):
-            script["type"] = "coinbase"
-            script["parsed"] = {}
-            script["parsed"]["height-or-difficulty"] = int.from_bytes(bytes.fromhex(ops[0][1:-1]), "little")
-            script["parsed"]["extra-nonces"] = []
-
-            for op in ops[1:]:
-                script["parsed"]["extra-nonces"].append(utils.decode(bytes.fromhex(op[1:-1])))
-        elif (
-            not is_coinbase and not is_input and not taproot and len(ops) == 2 and ops[0][0] == "<" and ops[1] == "OP_CHECKSIG"
-        ):
-            script["type"] = "p2pk"
-            script["parsed"] = {}
-            script["parsed"]["pubkey"] = self.unpack_key(bytes.fromhex(ops[0][1:-1]))
-        elif (
-            not is_coinbase
-            and not is_input
-            and len(ops) == 5
-            and ops[0] == "OP_DUP"
-            and ops[1] == "OP_HASH160"
-            and ops[2][0] == "<"
-            and ops[3] == "OP_EQUALVERIFY"
-            and ops[4] == "OP_CHECKSIG"
-        ):
-            script["type"] = "p2pkh"
-            script["parsed"] = {}
-            script["parsed"]["public-key-hash"] = ops[2][1:-1]
-
-            if self.mode == "btc":
-                script["parsed"]["address"] = utils.b58check_encode(b"\x00" + bytes.fromhex(ops[2][1:-1]))
-            elif self.mode == "ltc":
-                script["parsed"]["address"] = utils.b58check_encode(b"\x30" + bytes.fromhex(ops[2][1:-1]))
-        elif not is_coinbase and is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
-            script["type"] = "p2pkh-sig"
-            script["parsed"] = {}
-            script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
-            script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
-        elif (
-            not is_coinbase
-            and is_input
-            and len(ops) == 1
-            and ops[0].startswith("<30")
-            and len(ops[0]) in (140, 141, 142, 143, 144, 145, 146)
-        ):
-            script["type"] = "p2pk-sig"
-            script["parsed"] = {}
-            script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])[:-1]))
-            tmp = bytes.fromhex(ops[0][1:-1])[-1]
-            script["parsed"]["sighash"] = {
-                "anyone-can-pay": tmp >= 0x80,
-                "type": utils.unraw(tmp & 0x7f, 1, {0: "DEFAULT", 1: "ALL", 2: "NONE", 3: "SINGLE"}, True),
-            }
-        elif not is_coinbase and not is_input and len(ops) == 2 and ops[0] == "OP_0" and len(ops[1]) in (42, 66):
-            if len(ops[1]) == 42:
-                script["type"] = "p2wpkh"
+        if is_coinbase:
+            if len(ops) >= 2 and all([op[0] == "<" for op in ops]):
+                script["type"] = "coinbase"
                 script["parsed"] = {}
-                script["parsed"]["public-key-hash"] = ops[1][1:-1]
-            else:
-                script["type"] = "p2wsh"
+                script["parsed"]["height-or-difficulty"] = int.from_bytes(bytes.fromhex(ops[0][1:-1]), "little")
+                script["parsed"]["extra-nonces"] = []
+
+                for op in ops[1:]:
+                    script["parsed"]["extra-nonces"].append(utils.decode(bytes.fromhex(op[1:-1])))
+        else:
+            if not is_input and not taproot and len(ops) == 2 and ops[0][0] == "<" and ops[1] == "OP_CHECKSIG":
+                script["type"] = "p2pk"
                 script["parsed"] = {}
-                script["parsed"]["script-hash"] = ops[1][1:-1]
-
-            if self.mode == "btc":
-                script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, bytes.fromhex(ops[1][1:-1]), 1)
-            elif self.mode == "ltc":
-                script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, bytes.fromhex(ops[1][1:-1]), 1)
-        elif not is_coinbase and not is_input and len(ops) == 2 and ops[0] == "OP_1" and len(ops[1]) == 66:
-            script["type"] = "p2tr"
-            script["parsed"] = {}
-            script["parsed"]["taproot-hash"] = ops[1][1:-1]
-
-            if self.mode == "btc":
-                script["parsed"]["address"] = crypto.encode_segwit_address("bc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
-            elif self.mode == "ltc":
-                script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
-        elif (
-            not is_coinbase
-            and not is_input
-            and len(ops) == 3
-            and ops[0] == "OP_HASH160"
-            and ops[1][0] == "<"
-            and ops[2] == "OP_EQUAL"
-        ):
-            script["type"] = "p2sh"
-            script["parsed"] = {}
-            script["parsed"]["script-hash"] = ops[1][1:-1]
-
-            if self.mode == "btc":
-                script["parsed"]["address"] = utils.b58check_encode(b"\x05" + bytes.fromhex(ops[1][1:-1]))
-            elif self.mode == "ltc":
-                script["parsed"]["address"] = utils.b58check_encode(b"\x32" + bytes.fromhex(ops[1][1:-1]))
-        elif (
-            len(ops) >= 5
-            and ops[1] == "OP_CHECKSIG"
-            and ops[2] == "OP_0"
-            and ops[3] == "OP_IF"
-            and ops[4] == "<6f7264>"
-            and ops[-1] == "OP_ENDIF"
-        ):
-            script["type"] = "ordinal"
-            script["parsed"] = {}
-            ops = ops[5:]
-
-            metadata = b""
-            script["parsed"]["tags"] = []
-            while len(ops) >= 2:
-                typ = ops[0]
-                if typ == "OP_0":
-                    ops = ops[1:]
-                    break
-
-                if ops[1].startswith("OP_"):
-                    data = bytes([int(ops[1][3:])])
-                else:
-                    data = bytes.fromhex(ops[1][1:-1])
-                ops = ops[2:]
-
-                # https://docs.ordinals.com/inscriptions.html
-                match typ:
-                    case "<01>" | "OP_1":
-                        script["parsed"]["tags"].append({"type": "content-type", "value": utils.decode(data)})
-                    case "<02>" | "OP_2":
-                        script["parsed"]["tags"].append({"type": "pointer", "index": int.from_bytes(data, "little")})
-                    case "<03>" | "OP_3":
-                        script["parsed"]["tags"].append({
-                            "type": "parent",
-                            "txid": data[:32][::-1].hex(),
-                            "index": int.from_bytes(data[32:], "little"),
-                        })
-                    case "<05>" | "OP_5":
-                        metadata += data
-                    case "<0d>" | "OP_13":
-                        script["parsed"]["tags"].append({"type": "rune", "payload": data.hex()})
-                    case _:
-                        script["parsed"]["tags"].append({"type": f"Unknown ({typ})", "payload": data.hex()})
-
-            if len(metadata):
-                script["parsed"]["tags"].append({"type": "metadata", "cbor": utils.read_cbor(Buf(metadata))})
-
-            body = b""
-            if len(ops):
-                for op in ops:
-                    if not op.startswith("<"):
-                        break
-
-                    body += bytes.fromhex(op[1:-1])
-
-                script["parsed"]["body"] = chew(body)
-        elif not is_coinbase and not is_input and len(ops) == 2 and ops[0] == "OP_8" and ops[1][0] == "<":
-            script["type"] = "hogex-commitment"
-            script["parsed"] = {}
-            script["parsed"]["hash"] = ops[1][1:-1]
-        elif not is_coinbase and not is_input and len(ops) == 2 and ops[0] == "OP_9" and ops[1][0] == "<":
-            script["type"] = "hogex-peg-in"
-            script["parsed"] = {}
-            script["parsed"]["mw-output-id"] = ops[1][1:-1]
-        elif (
-            not is_coinbase
-            and len(ops) == 7
-            and len(ops[0]) in (68, 132)
-            and ops[1:] == ["OP_CHECKSIG", "OP_IFDUP", "OP_NOTIF", "OP_16", "OP_CHECKSEQUENCEVERIFY", "OP_ENDIF"]
-        ):
-            script["type"] = "swept-lightning-anchor"
-            script["parsed"] = {}
-            script["parsed"]["spend-key"] = self.unpack_key(bytes.fromhex(ops[0][1:-1]))
-        elif len(ops) == 0 and len(segwit_stack) > 0:
-            if len(segwit_stack) == 2 and segwit_stack[0].startswith("30") and len(segwit_stack[1]) == 66:
-                script["type"] = "p2wpkh-sig"
-                script["parsed"] = {}
-                script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
-                script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
-            elif (len(segwit_stack) == 1 and len(segwit_stack[0]) in (128, 130)) or (
-                len(segwit_stack) == 2 and segwit_stack[1][0] == 0x50 and len(segwit_stack[0]) in (128, 130)
+                script["parsed"]["pubkey"] = self.unpack_key(bytes.fromhex(ops[0][1:-1]))
+            elif (
+                not is_input
+                and len(ops) == 5
+                and ops[0] == "OP_DUP"
+                and ops[1] == "OP_HASH160"
+                and ops[2][0] == "<"
+                and ops[3] == "OP_EQUALVERIFY"
+                and ops[4] == "OP_CHECKSIG"
             ):
-                script["type"] = "p2tr-key-sig"
+                script["type"] = "p2pkh"
                 script["parsed"] = {}
-                script["parsed"]["signature"] = bytes.fromhex(segwit_stack[0])[:64].hex()
-                tmp = bytes.fromhex(segwit_stack[0] + "00")[64]
+                script["parsed"]["public-key-hash"] = ops[2][1:-1]
+
+                if self.mode == "btc":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x00" + bytes.fromhex(ops[2][1:-1]))
+                elif self.mode == "ltc":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x30" + bytes.fromhex(ops[2][1:-1]))
+            elif is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
+                script["type"] = "p2pkh-sig"
+                script["parsed"] = {}
+                script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
+                script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
+            elif is_input and len(ops) == 1 and ops[0].startswith("<30") and len(ops[0]) in (140, 141, 142, 143, 144, 145, 146):
+                script["type"] = "p2pk-sig"
+                script["parsed"] = {}
+                script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])[:-1]))
+                tmp = bytes.fromhex(ops[0][1:-1])[-1]
                 script["parsed"]["sighash"] = {
                     "anyone-can-pay": tmp >= 0x80,
                     "type": utils.unraw(tmp & 0x7f, 1, {0: "DEFAULT", 1: "ALL", 2: "NONE", 3: "SINGLE"}, True),
                 }
+            elif not is_input and len(ops) == 2 and ops[0] == "OP_0" and len(ops[1]) in (42, 66):
+                if len(ops[1]) == 42:
+                    script["type"] = "p2wpkh"
+                    script["parsed"] = {}
+                    script["parsed"]["public-key-hash"] = ops[1][1:-1]
+                else:
+                    script["type"] = "p2wsh"
+                    script["parsed"] = {}
+                    script["parsed"]["script-hash"] = ops[1][1:-1]
 
-                if len(segwit_stack) == 2:
-                    script["parsed"]["annex-a"] = segwit_stack[1]
+                if self.mode == "btc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                elif self.mode == "ltc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, bytes.fromhex(ops[1][1:-1]), 1)
+            elif not is_input and len(ops) == 2 and ops[0] == "OP_1" and len(ops[1]) == 66:
+                script["type"] = "p2tr"
+                script["parsed"] = {}
+                script["parsed"]["taproot-hash"] = ops[1][1:-1]
+
+                if self.mode == "btc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("bc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
+                elif self.mode == "ltc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address(
+                        "ltc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
+                    )
+            elif not is_input and len(ops) == 3 and ops[0] == "OP_HASH160" and ops[1][0] == "<" and ops[2] == "OP_EQUAL":
+                script["type"] = "p2sh"
+                script["parsed"] = {}
+                script["parsed"]["script-hash"] = ops[1][1:-1]
+
+                if self.mode == "btc":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x05" + bytes.fromhex(ops[1][1:-1]))
+                elif self.mode == "ltc":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x32" + bytes.fromhex(ops[1][1:-1]))
             elif (
-                len(segwit_stack) >= 2
-                and len(segwit_stack[-1]) >= 66
-                and (
-                    (len(segwit_stack[-1]) % 64 == 2 and segwit_stack[-1][0] == "c")
-                    or (segwit_stack[-1][0] == 0x50 and len(segwit_stack[-2]) % 64 == 2 and segwit_stack[-2][0] == "c")
-                )
+                len(ops) >= 5
+                and ops[1] == "OP_CHECKSIG"
+                and ops[2] == "OP_0"
+                and ops[3] == "OP_IF"
+                and ops[4] == "<6f7264>"
+                and ops[-1] == "OP_ENDIF"
             ):
-                script["type"] = "p2tr-script-sig"
+                script["type"] = "ordinal"
                 script["parsed"] = {}
+                ops = ops[5:]
 
-                segwit_stack = segwit_stack[:]
+                metadata = b""
+                script["parsed"]["tags"] = []
+                while len(ops) >= 2:
+                    typ = ops[0]
+                    if typ == "OP_0":
+                        ops = ops[1:]
+                        break
 
-                if segwit_stack[-1][0] == 0x50:
-                    script["parsed"]["annex-a"] = segwit_stack.pop()
+                    if ops[1].startswith("OP_"):
+                        data = bytes([int(ops[1][3:])])
+                    else:
+                        data = bytes.fromhex(ops[1][1:-1])
+                    ops = ops[2:]
 
-                script["parsed"]["inputs"] = segwit_stack[:-2]
-                script["parsed"]["tapscript"] = self.disassemble_script(bytes.fromhex(segwit_stack[-2]), False, False, [], True)
-                script["parsed"]["control-block"] = segwit_stack[-1]
-            else:
-                script["type"] = "p2wsh-sig"
+                    # https://docs.ordinals.com/inscriptions.html
+                    match typ:
+                        case "<01>" | "OP_1":
+                            script["parsed"]["tags"].append({"type": "content-type", "value": utils.decode(data)})
+                        case "<02>" | "OP_2":
+                            script["parsed"]["tags"].append({"type": "pointer", "index": int.from_bytes(data, "little")})
+                        case "<03>" | "OP_3":
+                            script["parsed"]["tags"].append({
+                                "type": "parent",
+                                "txid": data[:32][::-1].hex(),
+                                "index": int.from_bytes(data[32:], "little"),
+                            })
+                        case "<05>" | "OP_5":
+                            metadata += data
+                        case "<0d>" | "OP_13":
+                            script["parsed"]["tags"].append({"type": "rune", "payload": data.hex()})
+                        case _:
+                            script["parsed"]["tags"].append({"type": f"Unknown ({typ})", "payload": data.hex()})
+
+                if len(metadata):
+                    script["parsed"]["tags"].append({"type": "metadata", "cbor": utils.read_cbor(Buf(metadata))})
+
+                body = b""
+                if len(ops):
+                    for op in ops:
+                        if not op.startswith("<"):
+                            break
+
+                        body += bytes.fromhex(op[1:-1])
+
+                    script["parsed"]["body"] = chew(body)
+            elif not is_input and len(ops) == 2 and ops[0] == "OP_8" and ops[1][0] == "<":
+                script["type"] = "hogex-commitment"
                 script["parsed"] = {}
-                script["parsed"]["inputs"] = []
-                for i in segwit_stack[:-1]:
-                    try:
-                        if len(i) > 4 and i[:4] == "3045":
-                            script["parsed"]["inputs"].append(utils.read_der(Buf(bytes.fromhex(i))))
-
-                        if (len(i) == 130 and i[:2] == "04") or (len(i) == 66 and i[:2] in ("02", "03")):
-                            script["parsed"]["inputs"].append(self.unpack_key(bytes.fromhex(i)))
-                    except Exception:
-                        script["parsed"]["inputs"].append(i)
-
-                script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
-        elif len(ops) > 1 and ops[0] == "OP_RETURN":
-            script["type"] = "op-return"
-        elif not is_coinbase and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
-            script["type"] = "p2sh-p2wpkh"
-            script["parsed"] = {}
-            script["parsed"]["public-key-hash"] = ops[0][5:-1]
-            script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
-            script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
-        elif not is_coinbase and len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020" and len(segwit_stack) >= 1:
-            script["type"] = "p2sh-p2wsh"
-            script["parsed"] = {}
-            script["parsed"]["script"] = self.disassemble_script(
-                bytes.fromhex(segwit_stack[-1]), False, False, segwit_stack[:-1], False
-            )
-        elif len(ops) == 0:
-            script["type"] = "empty"
-        elif not is_coinbase and is_input:
-            try:
-                assert len(ops) > 1
-                assert ops[0] == "OP_0"
-                for op in ops[1:]:
-                    assert op[0] == "<"
-
-                p2sh_script = self.disassemble_script(bytes.fromhex(ops[-1][1:-1]), False, False, [], False)
-                assert p2sh_script["type"] != "unknown"
-                script["type"] = "p2sh-redeem"
+                script["parsed"]["hash"] = ops[1][1:-1]
+            elif not is_input and len(ops) == 2 and ops[0] == "OP_9" and ops[1][0] == "<":
+                script["type"] = "hogex-peg-in"
                 script["parsed"] = {}
-                script["parsed"]["script"] = p2sh_script
-            except Exception:
-                pass
-        elif (
-            not is_coinbase
-            and len(ops) >= 5
-            and ops[0] in self.NUMBER_OPS
-            and ops[-2] in self.NUMBER_OPS
-            and ops[-1] == "OP_CHECKMULTISIG"
-        ):
-            script["type"] = "multisig"
-            script["parsed"] = {}
-            script["parsed"]["n"] = int(ops[0][3:])
-            script["parsed"]["m"] = int(ops[-2][3:])
-            script["parsed"]["keys"] = [self.unpack_key(bytes.fromhex(x[1:-1])) for x in ops[1:-2]]
+                script["parsed"]["mw-output-id"] = ops[1][1:-1]
+            elif (
+                len(ops) == 7
+                and len(ops[0]) in (68, 132)
+                and ops[1:] == ["OP_CHECKSIG", "OP_IFDUP", "OP_NOTIF", "OP_16", "OP_CHECKSEQUENCEVERIFY", "OP_ENDIF"]
+            ):
+                script["type"] = "swept-lightning-anchor"
+                script["parsed"] = {}
+                script["parsed"]["spend-key"] = self.unpack_key(bytes.fromhex(ops[0][1:-1]))
+            elif len(ops) == 0 and len(segwit_stack) > 0:
+                if len(segwit_stack) == 2 and segwit_stack[0].startswith("30") and len(segwit_stack[1]) == 66:
+                    script["type"] = "p2wpkh-sig"
+                    script["parsed"] = {}
+                    script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
+                    script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
+                elif (len(segwit_stack) == 1 and len(segwit_stack[0]) in (128, 130)) or (
+                    len(segwit_stack) == 2 and segwit_stack[1][0] == 0x50 and len(segwit_stack[0]) in (128, 130)
+                ):
+                    script["type"] = "p2tr-key-sig"
+                    script["parsed"] = {}
+                    script["parsed"]["signature"] = bytes.fromhex(segwit_stack[0])[:64].hex()
+                    tmp = bytes.fromhex(segwit_stack[0] + "00")[64]
+                    script["parsed"]["sighash"] = {
+                        "anyone-can-pay": tmp >= 0x80,
+                        "type": utils.unraw(tmp & 0x7f, 1, {0: "DEFAULT", 1: "ALL", 2: "NONE", 3: "SINGLE"}, True),
+                    }
 
-        if "type" not in script:
-            script["type"] = "unknown"
+                    if len(segwit_stack) == 2:
+                        script["parsed"]["annex-a"] = segwit_stack[1]
+                elif (
+                    len(segwit_stack) >= 2
+                    and len(segwit_stack[-1]) >= 66
+                    and (
+                        (len(segwit_stack[-1]) % 64 == 2 and segwit_stack[-1][0] == "c")
+                        or (segwit_stack[-1][0] == 0x50 and len(segwit_stack[-2]) % 64 == 2 and segwit_stack[-2][0] == "c")
+                    )
+                ):
+                    script["type"] = "p2tr-script-sig"
+                    script["parsed"] = {}
+
+                    segwit_stack = segwit_stack[:]
+
+                    if segwit_stack[-1][0] == 0x50:
+                        script["parsed"]["annex-a"] = segwit_stack.pop()
+
+                    script["parsed"]["inputs"] = segwit_stack[:-2]
+                    script["parsed"]["tapscript"] = self.disassemble_script(
+                        bytes.fromhex(segwit_stack[-2]), False, False, [], True
+                    )
+                    script["parsed"]["control-block"] = segwit_stack[-1]
+                else:
+                    script["type"] = "p2wsh-sig"
+                    script["parsed"] = {}
+                    script["parsed"]["inputs"] = []
+                    for i in segwit_stack[:-1]:
+                        try:
+                            if len(i) > 4 and i[:4] == "3045":
+                                script["parsed"]["inputs"].append(utils.read_der(Buf(bytes.fromhex(i))))
+
+                            if (len(i) == 130 and i[:2] == "04") or (len(i) == 66 and i[:2] in ("02", "03")):
+                                script["parsed"]["inputs"].append(self.unpack_key(bytes.fromhex(i)))
+                        except Exception:
+                            script["parsed"]["inputs"].append(i)
+
+                    script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
+            elif len(ops) > 1 and ops[0] == "OP_RETURN":
+                script["type"] = "op-return"
+            elif len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
+                script["type"] = "p2sh-p2wpkh"
+                script["parsed"] = {}
+                script["parsed"]["public-key-hash"] = ops[0][5:-1]
+                script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
+                script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
+            elif len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020" and len(segwit_stack) >= 1:
+                script["type"] = "p2sh-p2wsh"
+                script["parsed"] = {}
+                script["parsed"]["script"] = self.disassemble_script(
+                    bytes.fromhex(segwit_stack[-1]), False, False, segwit_stack[:-1], False
+                )
+            elif len(ops) == 0:
+                script["type"] = "empty"
+            elif len(ops) >= 5 and ops[0] in self.NUMBER_OPS and ops[-2] in self.NUMBER_OPS and ops[-1] == "OP_CHECKMULTISIG":
+                script["type"] = "multisig"
+                script["parsed"] = {}
+                script["parsed"]["n"] = int(ops[0][3:])
+                script["parsed"]["m"] = int(ops[-2][3:])
+                script["parsed"]["keys"] = [self.unpack_key(bytes.fromhex(x[1:-1])) for x in ops[1:-2]]
+            elif (
+                len(ops) == 5
+                and ops[0][0] == "<"
+                and ops[1] == "OP_CHECKSEQUENCEVERIFY"
+                and ops[2] == "OP_DROP"
+                and ops[3][0] == "<"
+                and ops[4] == "OP_CHECKSIG"
+            ):
+                script["type"] = "relative-timelock-spend"
+                script["parsed"] = {}
+                script["parsed"]["offset"] = self.decode_csv(int.from_bytes(bytes.fromhex(ops[0][1:-1]), "little"))
+                script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(ops[3][1:-1]))
+            if (
+                len(ops) >= 4
+                and len(ops) % 2 == 0
+                and ops[-1] == "OP_CHECKSIG"
+                and all([ops[i] == "OP_CHECKSIGVERIFY" for i in range(1, len(ops) - 2, 2)])
+            ):
+                script["type"] = "taproot-multisig"
+                script["parsed"] = {}
+                script["parsed"]["n"] = len(ops) // 2
+                script["parsed"]["m"] = script["parsed"]["n"]
+                script["parsed"]["keys"] = [self.unpack_key(bytes.fromhex(ops[i][1:-1])) for i in range(0, len(ops), 2)]
+            elif (
+                len(ops) >= 4
+                and len(ops) % 2 == 0
+                and ops[-1] == "OP_NUMEQUAL"
+                and ops[-2] in self.NUMBER_OPS
+                and ops[1] == "OP_CHECKSIG"
+                and all([ops[i][0] == "<" for i in range(0, len(ops) - 2, 2)])
+                and all([ops[i] == "OP_CHECKSIGADD" for i in range(3, len(ops) - 2, 2)])
+            ):
+                script["type"] = "taproot-multisig"
+                script["parsed"] = {}
+                script["parsed"]["n"] = int(ops[-2][3:])
+                script["parsed"]["m"] = len(ops) // 2 - 1
+                script["parsed"]["keys"] = [self.unpack_key(bytes.fromhex(ops[i][1:-1])) for i in range(0, len(ops) - 2, 2)]
+            elif len(ops) == 2 and ops == ["OP_1", "<4e73>"]:
+                script["type"] = "anchor"
+            elif is_input:
+                try:
+                    assert len(ops) > 1
+                    assert ops[0] == "OP_0"
+                    for op in ops[1:]:
+                        assert op[0] == "<"
+
+                    p2sh_script = self.disassemble_script(bytes.fromhex(ops[-1][1:-1]), False, False, [], False)
+                    assert p2sh_script["type"] != "unknown"
+                    script["type"] = "p2sh-redeem"
+                    script["parsed"] = {}
+                    script["parsed"]["script"] = p2sh_script
+                except Exception:
+                    pass
+
+            if "type" not in script and not is_coinbase:
+                script["type"] = "unknown"
 
         return script
 
