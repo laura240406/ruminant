@@ -127,7 +127,7 @@ Ruminant is still in early alpha but it can already process the following file t
 * 3DS OTP dumps
 * The Powder Toy saves and stamps
 * Contents of EU Digital and CTIE COVID Certificate QR codes
-* Bitcoin/Litecoin/Bitcoin Cash/Dogecoin blocks
+* Bitcoin/Litecoin/Bitcoin Cash/Dogecoin/Bitcoin SV/Namecoin blocks
   * decodes Coinbase/P2PK/P2PKH/P2SH/Multisig/P2WPKH/P2WSH/P2TR/MW/P2SH32/P2S transactions
   * decodes ordinals
 * AES Crypt v2/v3 files

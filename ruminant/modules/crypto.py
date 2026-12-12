@@ -986,7 +986,7 @@ class EfiSignatureListModule(module.RuminantModule):
 
 @module.register
 class BitcoinBlockModule(module.RuminantModule):
-    desc = "Bitcoin/Litecoin/Bitcoin Cash/Dogecoin block files. Run your node with blocksxor=0 or decrypt manually."
+    desc = "Bitcoin/Litecoin/Bitcoin Cash/Dogecoin/Bitcoin SV/Namecoin block files. Run your node with blocksxor=0 or decrypt manually."
 
     NUMBER_OPS = (
         "OP_0",
@@ -1010,7 +1010,14 @@ class BitcoinBlockModule(module.RuminantModule):
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
-        return buf.peek(4) in (b"\xf9\xbe\xb4\xd9", b"\xfb\xc0\xb6\xdb", b"\xe3\xe1\xf3\xe8", b"\xc0\xc0\xc0\xc0")
+        return buf.peek(4) in (
+            b"\xf9\xbe\xb4\xd9",
+            b"\xfb\xc0\xb6\xdb",
+            b"\xe3\xe1\xf3\xe8",
+            b"\xc0\xc0\xc0\xc0",
+            b"\xa1\xa2\xa0\xbe",
+            b"\xf9\xbe\xb4\xfe",
+        )
 
     def read_cpi(self) -> int:
         tmp = self.buf.ru8()
@@ -1033,7 +1040,7 @@ class BitcoinBlockModule(module.RuminantModule):
         tx["length"] = None
         tx["txid"] = None
 
-        if self.mode != "bch":
+        if self.mode in ("btc", "ltc", "name"):
             tx["wtxid"] = None
         tx["version"] = self.buf.ru32l()
         if self.buf.pu8() == 0:
@@ -1523,7 +1530,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"] = {}
                 script["parsed"]["public-key-hash"] = ops[2][1:-1]
 
-                if self.mode == "btc":
+                if self.mode in ("btc", "bsv"):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x00" + bytes.fromhex(ops[2][1:-1]))
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x30" + bytes.fromhex(ops[2][1:-1]))
@@ -1531,6 +1538,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[2][1:-1]), 0, "bitcoincash")
                 elif self.mode == "doge":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x1e" + bytes.fromhex(ops[2][1:-1]))
+                elif self.mode == "name":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x34" + bytes.fromhex(ops[2][1:-1]))
             elif is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
                 script["type"] = "p2pkh-sig"
                 script["parsed"] = {}
@@ -1564,6 +1573,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, bytes.fromhex(ops[1][1:-1]), 1)
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                elif self.mode == "nc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, bytes.fromhex(ops[1][1:-1]), 1)
             elif not is_input and len(ops) == 2 and ops[0] == "OP_1" and len(ops[1]) == 66:
                 script["type"] = "p2tr"
                 script["parsed"] = {}
@@ -1575,12 +1586,14 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = crypto.encode_segwit_address(
                         "ltc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
                     )
+                elif self.mode == "name":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("nc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
             elif not is_input and len(ops) == 3 and ops[0] == "OP_HASH160" and ops[1][0] == "<" and ops[2] == "OP_EQUAL":
                 script["type"] = "p2sh"
                 script["parsed"] = {}
                 script["parsed"]["script-hash"] = ops[1][1:-1]
 
-                if self.mode == "btc":
+                if self.mode in ("btc", "bsv"):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x05" + bytes.fromhex(ops[1][1:-1]))
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x32" + bytes.fromhex(ops[1][1:-1]))
@@ -1588,6 +1601,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
                 elif self.mode == "doge":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x16" + bytes.fromhex(ops[1][1:-1]))
+                elif self.mode == "name":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x0d" + bytes.fromhex(ops[1][1:-1]))
             elif (
                 not is_input
                 and self.mode == "bch"
@@ -1729,7 +1744,7 @@ class BitcoinBlockModule(module.RuminantModule):
                             script["parsed"]["inputs"].append(i)
 
                     script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
-            elif len(ops) > 1 and ops[0] == "OP_RETURN":
+            elif len(ops) >= 1 and ops[0] == "OP_RETURN" or len(ops) >= 2 and ops[:2] == ["OP_0", "OP_RETURN"]:
                 script["type"] = "op-return"
             elif not is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
                 script["type"] = "p2sh-p2wpkh"
@@ -1851,7 +1866,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
         header["id"] = hashlib.sha256(hashlib.sha256(hdr).digest()).digest()[::-1].hex()
 
-        if mode in ("btc", "bch"):
+        if mode in ("btc", "bch", "bsv"):
             header["is-below-difficulty"] = int.from_bytes(
                 hashlib.sha256(hashlib.sha256(hdr).digest()).digest(), "little"
             ) < int(difficulty, 16)
@@ -1859,7 +1874,7 @@ class BitcoinBlockModule(module.RuminantModule):
             h = hashlib.scrypt(password=hdr, salt=hdr, n=1024, r=1, p=1, dklen=32, maxmem=2 * 1024 * 1024)
             header["pow-hash"] = h[::-1].hex()
             header["is-below-difficulty"] = int.from_bytes(h, "little") < int(difficulty, 16)
-        elif self.mode == "doge":
+        elif self.mode in ("doge", "name"):
             if header["version"] & 0x00000100:
                 header["auxpow"] = {}
                 header["auxpow"]["coinbase"] = self.read_tx(True)
@@ -1868,11 +1883,16 @@ class BitcoinBlockModule(module.RuminantModule):
                 header["auxpow"]["coinbase-auth"] = self.buf.rh((32 * count) + 4)
                 count = self.read_cpi()
                 header["auxpow"]["auxchain-auth"] = self.buf.rh((32 * count) + 4)
-                header["parent-header"] = self.read_header(mode="ltc", difficulty=difficulty)
+                header["parent-header"] = self.read_header(mode="ltc" if self.mode == "doge" else "btc", difficulty=difficulty)
             else:
-                h = hashlib.scrypt(password=hdr, salt=hdr, n=1024, r=1, p=1, dklen=32, maxmem=2 * 1024 * 1024)
-                header["pow-hash"] = h[::-1].hex()
-                header["is-below-difficulty"] = int.from_bytes(h, "little") < int(difficulty, 16)
+                if self.mode == "doge":
+                    h = hashlib.scrypt(password=hdr, salt=hdr, n=1024, r=1, p=1, dklen=32, maxmem=2 * 1024 * 1024)
+                    header["pow-hash"] = h[::-1].hex()
+                    header["is-below-difficulty"] = int.from_bytes(h, "little") < int(difficulty, 16)
+                elif self.mode == "name":
+                    header["is-below-difficulty"] = int.from_bytes(
+                        hashlib.sha256(hashlib.sha256(hdr).digest()).digest(), "little"
+                    ) < int(difficulty, 16)
 
         return header
 
@@ -1892,6 +1912,13 @@ class BitcoinBlockModule(module.RuminantModule):
             case "c0c0c0c0":
                 self.mode = "doge"
                 meta["type"] = "dogecoin-block"
+            case "a1a2a0be":
+                # the magic is the network magic XOR b"BCSV" to be different from Bitcoin Cash
+                self.mode = "bsv"
+                meta["type"] = "bitcoin-sv-block"
+            case "f9beb4fe":
+                self.mode = "name"
+                meta["type"] = "namecoin-block"
 
         meta["length"] = self.buf.ru32l()
         self.buf.pasunit(meta["length"])

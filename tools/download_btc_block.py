@@ -10,13 +10,59 @@ if len(hashes) == 0:
 
 match os.environ.get("MODE", "btc"):
     case "btc":
-        host, port, magic, version, block_type = "seed.bitcoin.sipa.be", 8333, b"\xf9\xbe\xb4\xd9", 70015, (1 << 30) | 2
+        host, port, magic, prefix, version, block_type = (
+            "seed.bitcoin.sipa.be",
+            8333,
+            b"\xf9\xbe\xb4\xd9",
+            b"\xf9\xbe\xb4\xd9",
+            70015,
+            (1 << 30) | 2,
+        )
     case "ltc":
-        host, port, magic, version, block_type = "seed-a.litecoin.loshan.co.uk", 9333, b"\xfb\xc0\xb6\xdb", 70015, (1 << 30) | 2
+        host, port, magic, prefix, version, block_type = (
+            "seed-a.litecoin.loshan.co.uk",
+            9333,
+            b"\xfb\xc0\xb6\xdb",
+            b"\xfb\xc0\xb6\xdb",
+            70015,
+            (1 << 30) | 2,
+        )
     case "bch":
-        host, port, magic, version, block_type = "seed.flowee.cash", 8333, b"\xe3\xe1\xf3\xe8", 70000, 2
+        host, port, magic, prefix, version, block_type = (
+            "seed.flowee.cash",
+            8333,
+            b"\xe3\xe1\xf3\xe8",
+            b"\xe3\xe1\xf3\xe8",
+            70000,
+            2,
+        )
     case "doge":
-        host, port, magic, version, block_type = "seed.multidoge.org", 22556, b"\xc0\xc0\xc0\xc0", 70015, 2
+        host, port, magic, prefix, version, block_type = (
+            "seed.multidoge.org",
+            22556,
+            b"\xc0\xc0\xc0\xc0",
+            b"\xc0\xc0\xc0\xc0",
+            70015,
+            2,
+        )
+    case "bsv":
+        host, port, magic, prefix, version, block_type = (
+            "seed.bitcoinsv.io",
+            8333,
+            b"\xe3\xe1\xf3\xe8",
+            b"\xa1\xa2\xa0\xbe",
+            70016,
+            2,
+        )
+    case "name":
+        host, port, magic, prefix, version, block_type = (
+            "212.51.144.42",
+            8334,
+            b"\xf9\xbe\xb4\xfe",
+            b"\xf9\xbe\xb4\xfe",
+            70015,
+            (1 << 30) | 2,
+        )
     case _:
         print(f"Unknown mode {os.environ.get('MODE', 'btc')}", file=sys.stderr)
         exit(1)
@@ -53,11 +99,21 @@ def recv_msg():
     length = int.from_bytes(header[16:20], "little")
     checksum = header[20:24]
 
+    if cmd == "extmsg" and length == 0xffffffff:
+        header = b""
+        while len(header) < 20:
+            header += sock.recv(20 - len(header))
+
+        cmd = header[:12].decode("ascii").rstrip("\x00")
+        length = int.from_bytes(header[12:20], "little")
+
     payload = b""
     while len(payload) < length:
         payload += sock.recv(length - len(payload))
 
-    assert hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] == checksum
+    if checksum != bytes(4):
+        assert hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4] == checksum
+
     return cmd, payload
 
 
@@ -108,13 +164,15 @@ while True:
         break
 
     if cmd == "block":
-        sys.stdout.buffer.write(magic + len(payload).to_bytes(4, "little") + payload)
+        sys.stdout.buffer.write(prefix + len(payload).to_bytes(4, "little") + payload)
         left -= 1
         if left == 0:
             break
     elif cmd == "ping":
         send_msg("pong", payload)
-    elif cmd in ("alert", "verack", "addr", "version", "sendheaders", "sendcmpct", "feefilter"):
+    elif cmd == "version":
+        print(f"[*] Remote has version {int.from_bytes(payload[:4], 'little')}", file=sys.stderr)
+    elif cmd in ("alert", "verack", "addr", "sendheaders", "sendcmpct", "feefilter"):
         pass
     else:
         print(f"[*] Unknown cmd: {cmd} {payload.hex()}", file=sys.stderr)
