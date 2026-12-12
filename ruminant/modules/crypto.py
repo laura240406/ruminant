@@ -986,7 +986,7 @@ class EfiSignatureListModule(module.RuminantModule):
 
 @module.register
 class BitcoinBlockModule(module.RuminantModule):
-    desc = "Bitcoin/Litecoin block files. Run your node with blocksxor=0 or decrypt manually."
+    desc = "Bitcoin/Litecoin/Bitcoin Cash block files. Run your node with blocksxor=0 or decrypt manually."
 
     NUMBER_OPS = (
         "OP_0",
@@ -1010,7 +1010,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
-        return buf.peek(4) in (b"\xf9\xbe\xb4\xd9", b"\xfb\xc0\xb6\xdb")
+        return buf.peek(4) in (b"\xf9\xbe\xb4\xd9", b"\xfb\xc0\xb6\xdb", b"\xe3\xe1\xf3\xe8")
 
     def read_cpi(self) -> int:
         tmp = self.buf.ru8()
@@ -1032,7 +1032,9 @@ class BitcoinBlockModule(module.RuminantModule):
 
         tx["length"] = None
         tx["txid"] = None
-        tx["wtxid"] = None
+
+        if self.mode != "bch":
+            tx["wtxid"] = None
         tx["version"] = self.buf.ru32l()
         if self.buf.pu8() == 0:
             tx["segwit"] = True
@@ -1056,9 +1058,34 @@ class BitcoinBlockModule(module.RuminantModule):
             output: dict = {}
             output["value"] = self.buf.ru64l()
             output["scriptpubkey-length"] = self.read_cpi()
-            output["scriptpubkey"] = self.disassemble_script(
-                self.buf.read(output["scriptpubkey-length"]), is_coinbase, False, []
-            )
+
+            self.buf.pasunit(output["scriptpubkey-length"])
+
+            if self.mode == "bch" and self.buf.pu8() == 0xef:
+                self.buf.skip(1)
+                output["token"] = {}
+                output["token"]["category-id"] = self.buf.rh(32)
+                output["token"]["flags"] = utils.unpack_flags(
+                    self.buf.ru8(),
+                    (
+                        (0, "nft-immutable"),
+                        (1, "nft-mutable"),
+                        (2, "nft-minting"),
+                        (4, "amount"),
+                        (5, "nft"),
+                        (6, "commitment"),
+                    ),
+                )
+
+                if "commitment" in output["token"]["flags"]["names"]:
+                    output["token"]["commitment-length"] = self.read_cpi()
+                    output["token"]["commitment"] = self.buf.rh(output["token"]["commitment-length"])
+                if "amount" in output["token"]["flags"]["names"]:
+                    output["token"]["amount"] = self.read_cpi()
+
+            output["scriptpubkey"] = self.disassemble_script(self.buf.readunit(), is_coinbase, False, [])
+
+            self.buf.sapunit()
 
             tx["outputs"].append(output)
 
@@ -1214,9 +1241,9 @@ class BitcoinBlockModule(module.RuminantModule):
                     case 0x64:
                         ops.append("OP_NOTIF")
                     case 0x65:
-                        ops.append("OP_VERIF")
+                        ops.append("OP_BEGIN" if self.mode == "bch" else "OP_VERIF")
                     case 0x66:
-                        ops.append("OP_VERNOTIF")
+                        ops.append("OP_UNTIL" if self.mode == "bch" else "OP_VERNOTIF")
                     case 0x67:
                         ops.append("OP_ELSE")
                     case 0x68:
@@ -1286,17 +1313,17 @@ class BitcoinBlockModule(module.RuminantModule):
                     case 0x88:
                         ops.append("OP_EQUALVERIFY")
                     case 0x89:
-                        ops.append("OP_RESERVED1")
+                        ops.append("OP_DEFINE" if self.mode == "bch" else "OP_RESERVED1")
                     case 0x8a:
-                        ops.append("OP_RESERVED2")
+                        ops.append("OP_INVOKE" if self.mode == "bch" else "OP_RESERVED2")
                     case 0x8b:
                         ops.append("OP_1ADD")
                     case 0x8c:
                         ops.append("OP_1SUB")
                     case 0x8d:
-                        ops.append("OP_2MUL")
+                        ops.append("OP_LSHIFTNUM" if self.mode == "bch" else "OP_2MUL")
                     case 0x8e:
-                        ops.append("OP_2DIV")
+                        ops.append("OP_RSHIFTNUM" if self.mode == "bch" else "OP_2DIV")
                     case 0x8f:
                         ops.append("OP_NEGATE")
                     case 0x90:
@@ -1316,9 +1343,9 @@ class BitcoinBlockModule(module.RuminantModule):
                     case 0x97:
                         ops.append("OP_MOD")
                     case 0x98:
-                        ops.append("OP_LSHIFT")
+                        ops.append("OP_LSHIFTBIN" if self.mode == "bch" else "OP_LSHIFT")
                     case 0x99:
-                        ops.append("OP_RSHIFT")
+                        ops.append("OP_RSHIFTBIN" if self.mode == "bch" else "OP_RSHIFT")
                     case 0x9a:
                         ops.append("OP_BOOLAND")
                     case 0x9b:
@@ -1384,7 +1411,49 @@ class BitcoinBlockModule(module.RuminantModule):
                     case 0xb9:
                         ops.append("OP_NOP10")
                     case 0xba:
-                        ops.append("OP_CHECKSIGADD")
+                        ops.append("OP_CHECKDATASIG" if self.mode == "bch" else "OP_CHECKSIGADD")
+                    case 0xbb:
+                        ops.append("OP_CHECKDATASIGVERIFY" if self.mode == "bch" else "UNK_bb")
+                    case 0xc0:
+                        ops.append("OP_INPUTINDEX" if self.mode == "bch" else "UNK_c0")
+                    case 0xc1:
+                        ops.append("OP_ACTIVEBYTECODE" if self.mode == "bch" else "UNK_c1")
+                    case 0xc2:
+                        ops.append("OP_TXVERSION" if self.mode == "bch" else "UNK_c2")
+                    case 0xc3:
+                        ops.append("OP_TXINPUTCOUNT" if self.mode == "bch" else "UNK_c3")
+                    case 0xc4:
+                        ops.append("OP_TXOUTPUTCOUNT" if self.mode == "bch" else "UNK_c4")
+                    case 0xc5:
+                        ops.append("OP_TXLOCKTIME" if self.mode == "bch" else "UNK_c5")
+                    case 0xc6:
+                        ops.append("OP_UTXOVALUE" if self.mode == "bch" else "UNK_c6")
+                    case 0xc7:
+                        ops.append("OP_UTXOBYTECODE" if self.mode == "bch" else "UNK_c7")
+                    case 0xc8:
+                        ops.append("OP_OUTPOINTHASH" if self.mode == "bch" else "UNK_c8")
+                    case 0xc9:
+                        ops.append("OP_OUTPOINTINDEX" if self.mode == "bch" else "UNK_c9")
+                    case 0xca:
+                        ops.append("OP_INPUTBYTECODE" if self.mode == "bch" else "UNK_ca")
+                    case 0xcb:
+                        ops.append("OP_INPUTSEQUENCENUMBER" if self.mode == "bch" else "UNK_cb")
+                    case 0xcc:
+                        ops.append("OP_OUTPUTVALUE" if self.mode == "bch" else "UNK_cc")
+                    case 0xcd:
+                        ops.append("OP_OUTPUTBYTECODE" if self.mode == "bch" else "UNK_cd")
+                    case 0xce:
+                        ops.append("OP_UTXOTOKENCATEGORY" if self.mode == "bch" else "UNK_ce")
+                    case 0xcf:
+                        ops.append("OP_UTXOTOKENCOMMITMENT" if self.mode == "bch" else "UNK_cf")
+                    case 0xd0:
+                        ops.append("OP_UTXOTOKENAMOUNT" if self.mode == "bch" else "UNK_d0")
+                    case 0xd1:
+                        ops.append("OP_OUTPUTTOKENCATEGORY" if self.mode == "bch" else "UNK_d1")
+                    case 0xd2:
+                        ops.append("OP_OUTPUTTOKENCOMMITMENT" if self.mode == "bch" else "UNK_d2")
+                    case 0xd3:
+                        ops.append("OP_OUTPUTTOKENAMOUNT" if self.mode == "bch" else "UNK_d3")
                     case _:
                         if op >= 0x01 and op <= 0x4b:
                             ops.append("<" + buf.rh(op) + ">")
@@ -1414,7 +1483,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 elif op == "OP_ENDIF":
                     alt = alts.pop()
                     lvl -= 1
-                elif op.startswith("UNK_"):
+                elif op.startswith("UNK_") or op.startswith("OP_NOP"):
                     raise ValueError()
 
             assert lvl == 0
@@ -1458,10 +1527,17 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x00" + bytes.fromhex(ops[2][1:-1]))
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x30" + bytes.fromhex(ops[2][1:-1]))
+                elif self.mode == "bch":
+                    script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[2][1:-1]), 0, "bitcoincash")
             elif is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
                 script["type"] = "p2pkh-sig"
                 script["parsed"] = {}
                 script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
+                script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
+            elif is_input and self.mode == "bch" and len(ops) == 2 and len(ops[1]) in (68, 132) and len(ops[0]) == 132:
+                script["type"] = "p2pkh-sig"
+                script["parsed"] = {}
+                script["parsed"]["public-key"] = ops[0][1:-1]
                 script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
             elif is_input and len(ops) == 1 and ops[0].startswith("<30") and len(ops[0]) in (140, 141, 142, 143, 144, 145, 146):
                 script["type"] = "p2pk-sig"
@@ -1506,6 +1582,20 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x05" + bytes.fromhex(ops[1][1:-1]))
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x32" + bytes.fromhex(ops[1][1:-1]))
+                elif self.mode == "bch":
+                    script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
+            elif (
+                not is_input
+                and self.mode == "bch"
+                and len(ops) == 3
+                and ops[0] == "OP_HASH256"
+                and ops[1][0] == "<"
+                and ops[2] == "OP_EQUAL"
+            ):
+                script["type"] = "p2sh32"
+                script["parsed"] = {}
+                script["parsed"]["script-hash"] = ops[1][1:-1]
+                script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
             elif (
                 len(ops) >= 5
                 and ops[1] == "OP_CHECKSIG"
@@ -1708,15 +1798,15 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["type"] = "op-true"
             elif is_input:
                 try:
-                    assert len(ops) > 1
+                    assert len(ops) >= 1
 
                     if len(ops) == 2 and ops[0][1:3] == "30" and ops[1][1:3] in ("02", "03", "04"):
                         assert False
 
-                    if ops[0] == "OP_0":
+                    if ops[0] in self.NUMBER_OPS:
                         for op in ops[1:]:
                             assert op[0] == "<"
-                    elif ops[-2] == "OP_0":
+                    elif len(ops) > 1 and ops[-2] in self.NUMBER_OPS:
                         for op in ops[:-2]:
                             assert op[0] == "<"
 
@@ -1747,6 +1837,9 @@ class BitcoinBlockModule(module.RuminantModule):
             case "fbc0b6db":
                 self.mode = "ltc"
                 meta["type"] = "litecoin-block"
+            case "e3e1f3e8":
+                self.mode = "bch"
+                meta["type"] = "bitcoin-cash-block"
 
         meta["length"] = self.buf.ru32l()
         self.buf.pasunit(meta["length"])
@@ -1764,7 +1857,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
         meta["header"]["id"] = hashlib.sha256(hashlib.sha256(hdr).digest()).digest()[::-1].hex()
 
-        if self.mode == "btc":
+        if self.mode in ("btc", "bch"):
             meta["header"]["is-below-difficulty"] = int.from_bytes(
                 hashlib.sha256(hashlib.sha256(hdr).digest()).digest(), "little"
             ) < int(meta["header"]["difficulty"], 16)

@@ -600,6 +600,53 @@ def encode_segwit_address(hrp: str, witness_version: int, witness_program: bytes
     return hrp + "1" + "".join([charset[d] for d in combined])
 
 
+def cashaddr_encode(hash_bytes: bytes, addr_type: int, prefix: str) -> str:
+    charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    hash_size_codes = {
+        20: 0,
+        24: 1,
+        28: 2,
+        32: 3,
+        40: 4,
+        48: 5,
+        56: 6,
+        64: 7,
+    }
+
+    if not isinstance(hash_bytes, (bytes, bytearray)):
+        raise TypeError("hash_bytes must be bytes")
+    if addr_type not in (0, 1):
+        raise ValueError("addr_type must be 0 (P2PKH) or 1 (P2SH)")
+    if len(hash_bytes) not in hash_size_codes:
+        raise ValueError(f"Unsupported hash length {len(hash_bytes)}; expected one of {sorted(hash_size_codes)}")
+    if not prefix or prefix.lower() != prefix:
+        raise ValueError("prefix must be a non-empty lowercase string")
+
+    version_byte = (addr_type << 3) | hash_size_codes[len(hash_bytes)]
+    payload_5bit = bech32_convertbits(bytes([version_byte]) + bytes(hash_bytes), 8, 5, pad=True)
+
+    checksum_input = [ord(ch) & 0x1F for ch in prefix] + [0] + payload_5bit + [0] * 8
+    c = 1
+    for d in checksum_input:
+        c0 = c >> 35
+        c = ((c & 0x07ffffffff) << 5) ^ d
+        if c0 & 0x01:
+            c ^= 0x98f2bc8e61
+        if c0 & 0x02:
+            c ^= 0x79b76d99e2
+        if c0 & 0x04:
+            c ^= 0xf33e5fb3c4
+        if c0 & 0x08:
+            c ^= 0xae2eabe2a8
+        if c0 & 0x10:
+            c ^= 0x1e4f43e470
+    polymod = c ^ 1
+
+    checksum_5bit = [(polymod >> (5 * (7 - i))) & 0x1f for i in range(8)]
+    encoded = "".join(charset[v] for v in (payload_5bit + checksum_5bit))
+    return f"{prefix}:{encoded}"
+
+
 def curve25519(base: bytes, scalar: bytes) -> bytes:
     P = 2**255 - 19
 

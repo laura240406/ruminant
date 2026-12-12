@@ -10,9 +10,11 @@ if len(hashes) == 0:
 
 match os.environ.get("MODE", "btc"):
     case "btc":
-        host, port, magic = "seed.bitcoin.sipa.be", 8333, b"\xf9\xbe\xb4\xd9"
+        host, port, magic, block_type = "seed.bitcoin.sipa.be", 8333, b"\xf9\xbe\xb4\xd9", (1 << 30) | 2
     case "ltc":
-        host, port, magic = "seed-a.litecoin.loshan.co.uk", 9333, b"\xfb\xc0\xb6\xdb"
+        host, port, magic, block_type = "seed-a.litecoin.loshan.co.uk", 9333, b"\xfb\xc0\xb6\xdb", (1 << 30) | 2
+    case "bch":
+        host, port, magic, block_type = "seed.flowee.cash", 8333, b"\xe3\xe1\xf3\xe8", 2
     case _:
         print(f"Unknown mode {os.environ.get('MODE', 'btc')}", file=sys.stderr)
         exit(1)
@@ -96,7 +98,7 @@ send_msg("verack", b"")
 payload = encode_varint(len(hashes))
 for h in hashes:
     assert len(h) == 64
-    payload += ((1 << 30) | 2).to_bytes(4, "little") + bytes.fromhex(h)[::-1]
+    payload += block_type.to_bytes(4, "little") + bytes.fromhex(h)[::-1]
 
 send_msg("getdata", payload)
 
