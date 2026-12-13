@@ -1490,7 +1490,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 elif op == "OP_ENDIF":
                     alt = alts.pop()
                     lvl -= 1
-                elif op.startswith("UNK_") or op.startswith("OP_NOP"):
+                elif op.startswith("UNK_") or op.startswith("OP_NOP") or op == "OP_RESERVED":
                     raise ValueError()
 
             assert lvl == 0
@@ -1695,7 +1695,7 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
                     script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
                 elif (len(segwit_stack) == 1 and len(segwit_stack[0]) in (128, 130)) or (
-                    len(segwit_stack) == 2 and segwit_stack[1][0] == 0x50 and len(segwit_stack[0]) in (128, 130)
+                    len(segwit_stack) == 2 and segwit_stack[1][:2] == "50" and len(segwit_stack[0]) in (128, 130)
                 ):
                     script["type"] = "p2tr-key-sig"
                     script["parsed"] = {}
@@ -1708,12 +1708,13 @@ class BitcoinBlockModule(module.RuminantModule):
 
                     if len(segwit_stack) == 2:
                         script["parsed"]["annex-a"] = segwit_stack[1]
-                elif (
-                    len(segwit_stack) >= 2
-                    and len(segwit_stack[-1]) >= 66
-                    and (
-                        (len(segwit_stack[-1]) % 64 == 2 and segwit_stack[-1][0] == "c")
-                        or (segwit_stack[-1][0] == 0x50 and len(segwit_stack[-2]) % 64 == 2 and segwit_stack[-2][0] == "c")
+                elif len(segwit_stack) >= 2 and (
+                    (len(segwit_stack[-1]) % 64 == 2 and segwit_stack[-1][0] == "c" and len(segwit_stack[-1]) >= 66)
+                    or (
+                        segwit_stack[-1][:2] == "50"
+                        and len(segwit_stack[-2]) % 64 == 2
+                        and segwit_stack[-2][0] == "c"
+                        and len(segwit_stack[-2]) >= 66
                     )
                 ):
                     script["type"] = "p2tr-script-sig"
@@ -1721,7 +1722,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
                     segwit_stack = segwit_stack[:]
 
-                    if segwit_stack[-1][0] == 0x50:
+                    if segwit_stack[-1][:2] == "50":
                         script["parsed"]["annex-a"] = segwit_stack.pop()
 
                     script["parsed"]["inputs"] = segwit_stack[:-2]
@@ -1733,6 +1734,9 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["type"] = "p2wsh-sig"
                     script["parsed"] = {}
                     script["parsed"]["inputs"] = []
+
+                    segwit_stack = segwit_stack[:]
+
                     for i in segwit_stack[:-1]:
                         try:
                             if len(i) > 4 and i[:4] == "3045":
