@@ -1018,6 +1018,10 @@ class BitcoinBlockModule(module.RuminantModule):
             b"\xa1\xa2\xa0\xbe",
             b"\xf9\xbe\xb4\xfe",
             b"\xfa\xbf\xb5\xda",
+            b"\x0b\x11\x09\x07",
+            b"\x1c\x16\x3f\x28",
+            b"\x46\x49\x56\x45",
+            b"\x0a\x03\xcf\x40",
         )
 
     def read_cpi(self) -> int:
@@ -1041,7 +1045,7 @@ class BitcoinBlockModule(module.RuminantModule):
         tx["length"] = None
         tx["txid"] = None
 
-        if self.mode in ("btc", "ltc", "name", "btcrt"):
+        if self.mode in ("btc", "ltc", "name", "btcrt", "btctest"):
             tx["wtxid"] = None
         tx["version"] = self.buf.ru32l()
         if self.buf.pu8() == 0:
@@ -1509,10 +1513,13 @@ class BitcoinBlockModule(module.RuminantModule):
 
                 for op in ops[1:]:
                     script["parsed"]["extra-nonces"].append(utils.decode(bytes.fromhex(op[1:-1])))
-        elif is_coinbase and len(ops) == 2 and ops[0] == "OP_RETURN" and len(ops[1]) == 74 and ops[1][:9] == "<aa21a9ed":
+        elif is_coinbase and len(ops) >= 2 and ops[0] == "OP_RETURN" and len(ops[1]) == 74 and ops[1][:9] == "<aa21a9ed":
             script["type"] = "segwit-commitment"
             script["parsed"] = {}
             script["parsed"]["root-hash"] = ops[1][9:-1]
+
+            if len(ops) == 3 and ops[2].startswith("<ecc7daa2"):
+                script["parsed"]["signet-script"] = self.disassemble_script(bytes.fromhex(ops[2][9:-1]), False, True, [])
         else:
             if not is_input and not taproot and len(ops) == 2 and ops[0][0] == "<" and ops[1] == "OP_CHECKSIG":
                 script["type"] = "p2pk"
@@ -1541,7 +1548,7 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x1e" + bytes.fromhex(ops[2][1:-1]))
                 elif self.mode == "name":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x34" + bytes.fromhex(ops[2][1:-1]))
-                elif self.mode == "btcrt":
+                elif self.mode in ("btcrt", "btctest"):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x6f" + bytes.fromhex(ops[2][1:-1]))
             elif is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
                 script["type"] = "p2pkh-sig"
@@ -1580,6 +1587,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, bytes.fromhex(ops[1][1:-1]), 1)
                 elif self.mode == "btcrt":
                     script["parsed"]["address"] = crypto.encode_segwit_address("bcrt", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                elif self.mode == "btctest":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("t", 0, bytes.fromhex(ops[1][1:-1]), 1)
             elif not is_input and len(ops) == 2 and ops[0] == "OP_1" and len(ops[1]) == 66:
                 script["type"] = "p2tr"
                 script["parsed"] = {}
@@ -1597,6 +1606,8 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = crypto.encode_segwit_address(
                         "bcrt", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
                     )
+                elif self.mode == "btctest":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("t", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
             elif not is_input and len(ops) == 3 and ops[0] == "OP_HASH160" and ops[1][0] == "<" and ops[2] == "OP_EQUAL":
                 script["type"] = "p2sh"
                 script["parsed"] = {}
@@ -1612,7 +1623,7 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x16" + bytes.fromhex(ops[1][1:-1]))
                 elif self.mode == "name":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x0d" + bytes.fromhex(ops[1][1:-1]))
-                elif self.mode == "btcrt":
+                elif self.mode in ("btcrt", "btctest"):
                     script["parsed"]["address"] = utils.b58check_encode(b"\xc4" + bytes.fromhex(ops[1][1:-1]))
             elif (
                 not is_input
@@ -1834,6 +1845,10 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["type"] = "anchor"
             elif not is_input and ops == ["OP_1"]:
                 script["type"] = "op-true"
+            elif is_input and len(ops) == 2 and ops[0].startswith("<0047") and ops[1] == "OP_0":
+                script["type"] = "signet-commitment"
+                script["parsed"] = {}
+                script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][5:-1])))
             elif is_input:
                 try:
                     assert len(ops) >= 1
@@ -1885,7 +1900,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
         header["id"] = hashlib.sha256(hashlib.sha256(hdr).digest()).digest()[::-1].hex()
 
-        if mode in ("btc", "bch", "bsv", "btcrt"):
+        if mode in ("btc", "bch", "bsv", "btcrt", "btctest"):
             header["is-below-difficulty"] = int.from_bytes(
                 hashlib.sha256(hashlib.sha256(hdr).digest()).digest(), "little"
             ) < int(difficulty, 16)
@@ -1941,6 +1956,18 @@ class BitcoinBlockModule(module.RuminantModule):
             case "fabfb5da":
                 self.mode = "btcrt"
                 meta["type"] = "bitcoin-regtest-block"
+            case "0b110907":
+                self.mode = "btctest"
+                meta["type"] = "bitcoin-testnet3-block"
+            case "1c163f28":
+                self.mode = "btctest"
+                meta["type"] = "bitcoin-testnet4-block"
+            case "46495645":
+                self.mode = "btctest"
+                meta["type"] = "bitcoin-testnet5-block"
+            case "0a03cf40":
+                self.mode = "btctest"
+                meta["type"] = "bitcoin-signet-block"
 
         meta["length"] = self.buf.ru32l()
         self.buf.pasunit(meta["length"])

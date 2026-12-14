@@ -63,6 +63,42 @@ match os.environ.get("MODE", "btc"):
             70015,
             (1 << 30) | 2,
         )
+    case "testnet3":
+        host, port, magic, prefix, version, block_type = (
+            "203.132.94.196",
+            18333,
+            b"\x0b\x11\x09\x07",
+            b"\x0b\x11\x09\x07",
+            70015,
+            (1 << 30) | 2,
+        )
+    case "testnet4":
+        host, port, magic, prefix, version, block_type = (
+            "seed.testnet4.wiz.biz",
+            48333,
+            b"\x1c\x16\x3f\x28",
+            b"\x1c\x16\x3f\x28",
+            70016,
+            (1 << 30) | 2,
+        )
+    case "testnet5":
+        host, port, magic, prefix, version, block_type = (
+            "lapis.erisian.com.au",
+            18353,
+            b"\x46\x49\x56\x45",
+            b"\x46\x49\x56\x45",
+            70016,
+            (1 << 30) | 2,
+        )
+    case "signet":
+        host, port, magic, prefix, version, block_type = (
+            "seed.signet.bitcoin.sprovoost.nl",
+            38333,
+            b"\x0a\x03\xcf\x40",
+            b"\x0a\x03\xcf\x40",
+            70016,
+            (1 << 30) | 2,
+        )
     case _:
         print(f"Unknown mode {os.environ.get('MODE', 'btc')}", file=sys.stderr)
         exit(1)
