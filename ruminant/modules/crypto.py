@@ -1849,7 +1849,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["type"] = "signet-commitment"
                 script["parsed"] = {}
                 script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][5:-1])))
-            elif is_input and len(ops) == 1 and ops[0].startswith("<3045022"):
+            elif is_input and len(ops) == 1 and ops[0].startswith("<304"):
                 script["type"] = "p2pk-sig"
                 script["parsed"] = {}
                 script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
