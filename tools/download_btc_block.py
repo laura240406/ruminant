@@ -103,7 +103,10 @@ match os.environ.get("MODE", "btc"):
         print(f"Unknown mode {os.environ.get('MODE', 'btc')}", file=sys.stderr)
         exit(1)
 
-addr = socket.gethostbyname(host)
+if "ADDR" in os.environ:
+    addr = os.environ["ADDR"]
+else:
+    addr = socket.gethostbyname(host)
 
 print(f"[*] Connecting to {addr}:{port}", file=sys.stderr)
 
