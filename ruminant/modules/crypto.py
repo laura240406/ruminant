@@ -1857,9 +1857,6 @@ class BitcoinBlockModule(module.RuminantModule):
                 try:
                     assert len(ops) >= 1
 
-                    if len(ops) == 2 and ops[0][1:3] == "30" and ops[1][1:3] in ("02", "03", "04"):
-                        assert False
-
                     if ops[0] in self.NUMBER_OPS:
                         for op in ops[1:]:
                             assert op[0] == "<"
