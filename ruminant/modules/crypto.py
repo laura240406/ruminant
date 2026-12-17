@@ -1191,6 +1191,7 @@ class BitcoinBlockModule(module.RuminantModule):
         segwit_stack: list[str],
         taproot: bool = False,
         strict: bool = False,
+        witness: bool = False,
     ) -> dict:
         ops: list = []
         buf = Buf(scr)
@@ -1753,7 +1754,7 @@ class BitcoinBlockModule(module.RuminantModule):
 
                     script["parsed"]["inputs"] = segwit_stack[:-2]
                     script["parsed"]["tapscript"] = self.disassemble_script(
-                        bytes.fromhex(segwit_stack[-2]), False, False, [], True
+                        bytes.fromhex(segwit_stack[-2]), False, False, [], True, True, True
                     )
                     script["parsed"]["control-block"] = segwit_stack[-1]
                 else:
@@ -1773,7 +1774,9 @@ class BitcoinBlockModule(module.RuminantModule):
                         except Exception:
                             script["parsed"]["inputs"].append(i)
 
-                    script["parsed"]["script"] = self.disassemble_script(bytes.fromhex(segwit_stack[-1]), False, False, [])
+                    script["parsed"]["script"] = self.disassemble_script(
+                        bytes.fromhex(segwit_stack[-1]), False, False, [], witness=True
+                    )
             elif len(ops) >= 1 and ops[0] == "OP_RETURN" or len(ops) >= 2 and ops[:2] == ["OP_0", "OP_RETURN"]:
                 script["type"] = "op-return"
             elif not is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
@@ -1790,7 +1793,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["type"] = "p2sh-p2wsh"
                 script["parsed"] = {}
                 script["parsed"]["script"] = self.disassemble_script(
-                    bytes.fromhex(segwit_stack[-1]), False, False, segwit_stack[:-1], False
+                    bytes.fromhex(segwit_stack[-1]), False, False, segwit_stack[:-1], False, witness=True
                 )
             elif is_input and len(ops) == 1 and len(ops[-1]) == 70 and ops[-1][:5] == "<0020":
                 script["type"] = "p2sh-p2wsh"
@@ -1869,7 +1872,9 @@ class BitcoinBlockModule(module.RuminantModule):
                         for op in ops:
                             assert op[0] == "<"
 
-                    p2sh_script = self.disassemble_script(bytes.fromhex(ops[-1][1:-1]), False, False, [], False, strict=True)
+                    p2sh_script = self.disassemble_script(
+                        bytes.fromhex(ops[-1][1:-1]), False, False, [], False, strict=True, witness=True
+                    )
                     script["type"] = "p2sh-redeem"
                     script["parsed"] = {}
                     script["parsed"]["script"] = p2sh_script
@@ -1877,7 +1882,7 @@ class BitcoinBlockModule(module.RuminantModule):
                     pass
 
             if "type" not in script and not is_coinbase:
-                script["type"] = "unknown"
+                script["type"] = "unknown-script" if witness else "unknown"
 
         return script
 
