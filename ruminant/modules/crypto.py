@@ -1816,7 +1816,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"] = {}
                 script["parsed"]["offset"] = self.decode_csv(int.from_bytes(bytes.fromhex(ops[0][1:-1]), "little"))
                 script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(ops[3][1:-1]))
-            if (
+            elif (
                 len(ops) >= 4
                 and len(ops) % 2 == 0
                 and ops[-1] == "OP_CHECKSIG"
