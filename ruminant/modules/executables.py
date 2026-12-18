@@ -2202,11 +2202,11 @@ class PeModule(module.RuminantModule):
                         self.buf.sapunit()
                     case "CLR Runtime Header":
                         self.seek_vaddr(rva["base"])
-                        self.buf.setunit(min(self.buf.unit, rva["size"]))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"]))
 
                         rva["parsed"] = {}
                         rva["parsed"]["size"] = self.buf.ru32l()
-                        self.buf.setunit(min(self.buf.unit, rva["size"] - 2))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"] - 2))
                         rva["parsed"]["major-runtime-version"] = self.buf.ru16l()
                         rva["parsed"]["minor-runtime-version"] = self.buf.ru16l()
                         rva["parsed"]["metadata"] = {
@@ -2293,7 +2293,7 @@ class PeModule(module.RuminantModule):
                             self.buf.sapunit()
                     case "Debug":
                         self.seek_vaddr(rva["base"])
-                        self.buf.setunit(min(self.buf.unit, rva["size"]))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"]))
 
                         rva["parsed"] = {}
 
@@ -2355,7 +2355,7 @@ class PeModule(module.RuminantModule):
                         self.buf.sapunit()
                     case "Export Table":
                         self.seek_vaddr(rva["base"])
-                        self.buf.setunit(min(self.buf.unit, rva["size"]))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"]))
 
                         rva["parsed"] = {}
                         rva["parsed"]["characteristics"] = utils.unpack_flags(self.buf.ru32l(), ())
@@ -2392,7 +2392,7 @@ class PeModule(module.RuminantModule):
                             rva["parsed"]["ordinals"] = [self.buf.ru16l() for i in range(0, rva["parsed"]["name-count"])]
                     case "Import Table":
                         self.seek_vaddr(rva["base"])
-                        self.buf.setunit(min(self.buf.unit, rva["size"]))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"]))
 
                         rva["parsed"] = {}
                         rva["parsed"]["entries"] = []
@@ -2465,7 +2465,7 @@ class PeModule(module.RuminantModule):
                             rva["parsed"]["entries"].append(entry)
                     case "TLS Table":
                         self.seek_vaddr(rva["base"])
-                        self.buf.setunit(min(self.buf.unit, rva["size"]))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"]))
 
                         rva["parsed"] = {}
                         rva["parsed"]["init-data-start"] = self.hex(self.buf.ru64l() if self.plus else self.buf.ru32l())

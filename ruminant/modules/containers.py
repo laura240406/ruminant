@@ -4344,7 +4344,7 @@ class DarcModule(module.RuminantModule):
             self.buf.seek(base + (f["name"] & 0x0000ffff))
             f["name"] = self.buf.rwzs()
 
-        m = [[x, None] for x in meta["files"]]
+        m: list[Any] = [[x, None] for x in meta["files"]]
         for i, pair in enumerate(m):
             if pair[0]["folder"]:
                 for j in range(i + 1, pair[0]["length"]):

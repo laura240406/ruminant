@@ -2825,7 +2825,9 @@ class MatroskaModule(module.RuminantModule):
 
                             parsed["headers"].append(header)
 
-                        parsed["headers"].append({"length": self.buf.unit - sum([x["length"] for x in parsed["headers"]])})
+                        parsed["headers"].append({
+                            "length": self.buf.unit_or(0) - sum([x["length"] for x in parsed["headers"]])
+                        })
 
                         for header in parsed["headers"]:
                             self.buf.pasunit(header["length"])

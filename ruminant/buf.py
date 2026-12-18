@@ -125,6 +125,17 @@ class Buf(object):
         """Reset the unit"""
         self.unit = None
 
+    def unit_or(self, val: int) -> int:
+        """Return self.unit or val if self.unit is None."""
+        if self.unit is None:
+            return val
+
+        return self.unit
+
+    def unit_or_max(self) -> int:
+        """Return self.unit or 2^64-1 if self.unit is None."""
+        return self.unit_or(2**64 - 1)
+
     def read(self, length: int | None = None, free: bool = False) -> bytes:
         """Read length bytes, optionally ignore the unit constraint with free."""
         if self._bits != 0:
