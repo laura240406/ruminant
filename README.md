@@ -131,7 +131,8 @@ Ruminant is still in early alpha but it can already process the following file t
   * decodes Coinbase/P2PK/P2PKH/P2SH/Multisig/P2WPKH/P2WSH/P2TR/MW/P2SH32/P2S transactions
   * decodes ordinals
 * AES Crypt v2/v3 files
-* FL Studio project files.
+* FL Studio project files
+* Mestrelab Research MNova files
 
 ## Video codecs
 Ruminant can extract and parse data units of specific codecs from specific containers.

@@ -2729,3 +2729,219 @@ class FlpModule(module.RuminantModule):
             meta["chunks"].append(chunk)
 
         return meta
+
+
+@module.register
+class MnovaModule(module.RuminantModule):
+    desc = "Mestrelab Research mnova files."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(27) == b"Mestrelab Research S.L.\xf1\xe2\xd3\xc4"
+
+    def rqstring(self) -> str:
+        return self.buf.rs(self.buf.ru32(), "utf-16be")
+
+    def skip_extension(self, target: dict, count: int = -1):
+        tree = []
+
+        depth = 0
+        while True:
+            if self.buf.pu32() == 0:
+                self.buf.skip(4)
+                break
+
+            self.buf.pasunit(self.buf.ru32())
+            depth += 1
+
+        for i in range(0, depth):
+            tree.append(self.buf.rh(self.buf.unit))
+            self.buf.sapunit()
+
+        if depth:
+            target["extension-tree" + "" if count == -1 else str(count)] = tree
+
+    def read_canvas_item_list(self) -> dict:
+        record: dict = {}
+
+        self.skip_extension(record)
+
+        self.buf.pasunit(self.buf.ru32())
+
+        record["item-count"] = self.buf.ru32()
+        record["item-length"] = self.buf.ru32()
+
+        self.buf.pasunit(record["item-length"])
+
+        record["items"] = []
+        for i in range(0, record["item-count"]):
+            item: dict = {}
+            self.skip_extension(item)
+
+            self.buf.pasunit(self.buf.ru32())
+
+            item["rtti"] = utils.unraw(
+                self.buf.ru32(),
+                4,
+                {
+                    102: "Arrow",
+                    103: "Ellipse",
+                    104: "Rectangle",
+                    105: "Polygon",
+                    106: "Image",
+                    107: "Text",
+                    108: "Layout Template",
+                    109: "NMR Spectrum",
+                    110: "Molecule",
+                    111: "OLE Object",
+                    112: "Mass Spectrum",
+                    113: "Graph",
+                    114: "Compound",
+                    115: "ElViS Spectrum",
+                    116: "Chromatogram",
+                },
+                True,
+            )
+            u = self.buf.ruuid()
+            item["plugin-id"] = {
+                "04a0efb9-23d6-458f-b526-ea06b71a650f": "document",
+                "5b0a2812-8ee2-406f-8030-84f5f6ac4a4b": "nmr",
+                "65b47fe2-e426-4d14-87ce-eb8428e84301": "molecule",
+                "5c1895eb-0054-40b1-bd42-192ef6589f83": "mass",
+                "39db093f-a281-4123-962d-c1dfbc2078f5": "chrom",
+                "d1956e14-b9ae-4b39-a507-a139a58688e3": "uvir",
+                "bb281d8b-a70c-4dca-844f-0bc5a7e8ca55": "draw",
+                "ac42064e-d2b2-4562-8bc1-eb1f0664f083": "ssnmr",
+                "93b68a3a-5603-4d4a-b403-5a188771ea46": "epr",
+                "85ed0dd7-a68d-444c-a09a-e7502b3f7594": "jcamp",
+                "320490f8-34e1-4be3-a3c5-f63f5d3bf263": "da",
+                "533b0bf3-4ce1-4f28-a8f8-e2403af97030": "db",
+                "6475debf-ab41-4fed-ae06-7996a427201c": "se",
+                "6f96fbd7-e418-4013-a9fa-b588f305c21e": "asv",
+                "0514d764-3d21-464b-bd67-9cca55af6510": "mbinding",
+                "80261f66-a825-41a8-b01a-f5ff88da6d68": "scripting",
+                "e9203abf-ee6f-4618-af06-a84de1bcfe61": "pyscripting",
+                "effc3cb8-fabe-4f8f-8f85-e3fbd630f5c1": "pubdatasets",
+                "0b0981e9-31d2-40a8-a130-8301ad31bf88": "chemometrics",
+                "c3715d24-7d35-4175-8e14-07566fdbf544": "nmrpredictor",
+                "f65fd237-2dc6-48dc-a5c4-653294f80b78": "hosqachemometrics",
+                "2e3874be-7ec3-4758-b71e-dd6f7cfd3d61": "advancedchemometrics",
+            }.get(u, f"Unknown ({u})")
+
+            self.buf.skip(self.buf.ru32())
+
+            self.buf.pasunit(self.buf.ru32())
+
+            item["base-data"] = {}
+            self.skip_extension(item["base-data"])
+            self.skip_extension(item["base-data"], 2)
+
+            print(self.buf.rh(self.buf.unit))
+
+            self.buf.sapunit()
+
+            item["payload"] = self.buf.rh(self.buf.ru32())
+
+            self.buf.sapunit()
+            record["items"].append(item)
+
+        self.buf.sapunit()
+
+        self.buf.sapunit()
+
+        return record
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "mnova"
+
+        self.buf.skip(27)
+
+        queue = []
+        # lvl 0
+        if self.buf.pu32() != 0:
+            self.buf.pasunit(self.buf.ru32())
+            # lvl 1
+            if self.buf.pu32() != 0:
+                self.buf.pasunit(self.buf.ru32())
+                # lvl 2
+                if self.buf.pu32() != 0:
+                    self.buf.pasunit(self.buf.ru32())
+                    # lvl 3
+                    if self.buf.pu32() != 0:
+                        self.buf.pasunit(self.buf.ru32())
+                        # lvl 4
+                        if self.buf.pu32() != 0:
+                            self.buf.pasunit(self.buf.ru32())
+                            # lvl 5
+                            if self.buf.pu32() != 0:
+                                self.buf.pasunit(self.buf.ru32())
+                                # lvl 6
+                                if self.buf.pu32() != 0:
+                                    self.buf.pasunit(self.buf.ru32())
+                                    # lvl 7
+                                    if self.buf.pu32() != 0:
+                                        self.buf.pasunit(self.buf.ru32())
+                                        # lvl 8
+                                        if self.buf.pu32() != 0:
+                                            self.buf.pasunit(self.buf.ru32())
+                                            # lvl 9
+                                            if self.buf.pu32() != 0:
+                                                self.buf.pasunit(self.buf.ru32())
+                                                data: dict = {}
+                                                self.skip_extension(data)
+                                                queue.append(data)
+                                                self.buf.sapunit()  # lvl 9
+                                                queue.append({"header-footer-settings-payload": self.buf.rh(self.buf.unit)})
+                                            self.buf.sapunit()  # lvl 8
+                                            queue.append({"signature-identities-payload": self.buf.rh(self.buf.unit)})
+                                        self.buf.sapunit()  # lvl 7
+                                        queue.append({"doc-history-item-payload": self.buf.rh(self.buf.unit)})
+                                    self.buf.sapunit()  # lvl 6
+                                    queue.append({"is-template": self.buf.ru8()})
+                                self.buf.sapunit()  # lvl 5
+                                queue.append({"is-landscape": self.buf.ru8()})
+                            self.buf.sapunit()  # lvl 4
+                            queue.append({"doc-store-items-payload": self.buf.rh(self.buf.unit)})
+                        self.buf.sapunit()  # lvl 3
+                        data = {}
+                        self.skip_extension(data)
+                        # inner
+                        self.buf.pasunit(self.buf.ru32())
+                        data["uuid-count"] = self.buf.ru32()
+                        data["uuids"] = [self.buf.ruuid() for i in range(0, data["uuid-count"])]
+                        queue.append(data)
+                        self.buf.sapunit()  # inner
+                    self.buf.sapunit()  # lvl 2
+                    queue.append({
+                        "doc-format-marker": self.buf.ru32(),
+                        "doc-type": self.buf.ru8(),
+                        "doc-level-items": self.read_canvas_item_list(),
+                    })
+                self.buf.sapunit()  # lvl 1
+                queue.append({"app-name": self.rqstring(), "app-version": self.rqstring()})
+            self.buf.sapunit()  # lvl 0
+
+        for entry in queue[::-1]:
+            meta |= entry
+
+        self.buf.pasunit(self.buf.ru32())
+        meta["document-uuid"] = self.buf.ruuid()
+        self.buf.sapunit()
+
+        self.buf.pasunit(self.buf.ru32())
+        with self.buf.subunit():
+            meta["history"] = chew(self.buf)
+        self.buf.sapunit()
+
+        self.buf.pasunit(self.buf.ru32())
+        self.buf.pasunit(self.buf.ru32())
+        meta["page-default-rect"] = [self.buf.ru32() for i in range(0, 4)]
+        meta["margins-default-rect"] = [self.buf.ru32() for i in range(0, 4)]
+        self.buf.sapunit()
+
+        with self.buf.subunit():
+            meta["pages"] = chew(self.buf)
+        self.buf.sapunit()
+
+        return meta
