@@ -133,6 +133,7 @@ Ruminant is still in early alpha but it can already process the following file t
 * AES Crypt v2/v3 files
 * FL Studio project files
 * Mestrelab Research MNova files
+* FLV files
 
 ## Video codecs
 Ruminant can extract and parse data units of specific codecs from specific containers.
@@ -146,34 +147,34 @@ Ruminant can extract and parse data units of specific codecs from specific conta
 
 empty means the container doesn't support it
 
-|Codec|MP4|MKV|MPEG-TS/M2TS|Duck IVF|HEIF|MPEG-PS|AVI|
-|-|-|-|-|-|-|-|-|
-|MPEG-2|🚧|🚧|🚧|||🚧|🚧|
-|MPEG-4 Part 2|🚧|🚧|🚧||||🚧|
-|H.264|✅|✅|✅||✅|✅|✅|
-|H.265|🚧|🚧|🚧||🚧||🚧|
-|H.266|🚧|🚧|🚧||🚧|||
-|VP8||🚧||🚧|||🚧|
-|VP9|🚧|🚧||🚧|||🚧|
-|AV1|✅|✅||✅|✅||✅|
-|AV2|🚧|🚧||🚧|❌|||
-|Dirac|✅|✅|✅||||✅|
-|ProRes||✅|||||❌|
-|Vorbis|🚧|🚧|||||❌|
-|Theora||🚧|||||❌|
-|AC-3|✅|✅|✅|||✅|✅|
-|MP2|✅|✅|✅||||✅|
-|MP3|✅|✅|✅||||✅|
-|AAC|❌|❌|✅||||❌|
-|FLAC|🚧|🚧|||||❌|
-|Opus|🚧|🚧||||||
-|TX3G|✅|||||||
-|METT|✅||||||
-|DVBSUB||✅|✅||||
-|Teletext|||✅||||
-|Presentation Graphic Stream||✅|✅||||
-|DTS|✅|✅|✅||||✅|
-|WebVTT|✅|✅||||||
+|Codec|MP4|MKV|MPEG-TS/M2TS|Duck IVF|HEIF|MPEG-PS|AVI|FLV|
+|-|-|-|-|-|-|-|-|-|
+|MPEG-2|🚧|🚧|🚧|||🚧|🚧||
+|MPEG-4 Part 2|🚧|🚧|🚧||||🚧|🚧|
+|H.264|✅|✅|✅||✅|✅|✅|✅|
+|H.265|🚧|🚧|🚧||🚧||🚧|🚧|
+|H.266|🚧|🚧|🚧||🚧||||
+|VP8||🚧||🚧|||🚧||
+|VP9|🚧|🚧||🚧|||🚧|🚧|
+|AV1|✅|✅||✅|✅||✅|✅|
+|AV2|🚧|🚧||🚧|❌||||
+|Dirac|✅|✅|✅||||✅||
+|ProRes||✅|||||❌||
+|Vorbis|🚧|🚧|||||❌||
+|Theora||🚧|||||❌||
+|AC-3|✅|✅|✅|||✅|✅||
+|MP2|✅|✅|✅||||✅||
+|MP3|✅|✅|✅||||✅|✅|
+|AAC|❌|❌|✅||||❌||
+|FLAC|🚧|🚧|||||❌||
+|Opus|🚧|🚧|||||||
+|TX3G|✅||||||||
+|METT|✅|||||||
+|DVBSUB||✅|✅|||||
+|Teletext|||✅|||||
+|Presentation Graphic Stream||✅|✅|||||
+|DTS|✅|✅|✅||||✅||
+|WebVTT|✅|✅|||||||
 
 # How do I install it?
 Run `pip3 install ruminant\[full\]` if you want C acceleration or `pip3 install ruminant` if you want pure Python.

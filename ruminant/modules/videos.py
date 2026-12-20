@@ -4945,3 +4945,436 @@ class DvdMpegSequenceModule(module.RuminantModule):
                     data["unknown"] = True
 
         return meta
+
+
+@module.register
+class FlashVideoModule(module.RuminantModule):
+    desc = "Flash Video files."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(3) == b"FLV"
+
+    def read_amf(self) -> dict:
+        amf = {}
+        amf["type"] = utils.unraw(
+            self.buf.ru8(), 1, {0x00: "Number", 0x01: "Boolean", 0x02: "String", 0x03: "Object", 0x08: "ECMA Array"}, True
+        )
+
+        match amf["type"]:
+            case "String":
+                amf["value"] = self.buf.rs(self.buf.ru16())
+            case "ECMA Array":
+                amf["value"] = {}
+                amf["value"]["approximate-count"] = self.buf.ru32()
+                amf["value"]["entries"] = []
+
+                while self.buf.hasunit():
+                    entry = {}
+                    if self.buf.pu24() == 9:
+                        self.buf.skip(3)
+                        break
+
+                    entry["key"] = self.buf.rs(self.buf.ru16())
+                    entry["value"] = self.read_amf()
+
+                    amf["value"]["entries"].append(entry)
+            case "Number":
+                amf["value"] = self.buf.rf64()
+            case "Boolean":
+                amf["value"] = bool(self.buf.ru8())
+            case "Object":
+                amf["value"] = []
+
+                while self.buf.hasunit():
+                    entry = {}
+                    if self.buf.pu24() == 9:
+                        self.buf.skip(3)
+                        break
+
+                    entry["key"] = self.buf.rs(self.buf.ru16())
+                    entry["value"] = self.read_amf()
+
+                    amf["value"].append(entry)
+            case _:
+                self.buf.skip(self.buf.unit or 0)
+                amf["unknown"] = True
+
+        return amf
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "flv"
+
+        self.buf.skip(3)
+        meta["version"] = self.buf.ru8()
+        meta["flags"] = utils.unpack_flags(self.buf.ru8(), ((0, "video-present"), (2, "audio-present")))
+        meta["data-offset"] = self.buf.ru32()
+
+        self.buf.seek(meta["data-offset"])
+        meta["prev-tag-size0"] = self.buf.ru32()
+
+        codecs: dict = {}
+
+        meta["tags"] = []
+        while self.buf.hasunit():
+            tag = {}
+            tag["type"] = utils.unraw(self.buf.ru8(), 1, {0x08: "audio", 0x09: "video", 0x12: "script"}, True)
+            tag["data-size"] = self.buf.ru24()
+            tag["timestamp"] = self.buf.ru24()
+            tag["timestamp"] |= self.buf.ru8() << 24
+            tag["stream-id"] = self.buf.ru24()
+
+            self.buf.pasunit(tag["data-size"])
+
+            match tag["type"]:
+                case "audio":
+                    key = (tag["stream-id"], tag["type"])
+                    if key not in codecs:
+                        codecs[key] = {}
+
+                        tmp = self.buf.ru8()
+                        codecs[key]["codec"] = utils.unraw(
+                            tmp >> 4,
+                            1,
+                            {
+                                0x00: "PCM",
+                                0x01: "ADPCM",
+                                0x02: "MP3",
+                                0x03: "PCMLE",
+                                0x04: "Nellymoser 16 kHz mono",
+                                0x05: "Nellymoser 8 kHz mono",
+                                0x06: "Nellymoser",
+                                0x07: "G.711 A-law logarithmic PCM",
+                                0x08: "G.711 mu-law logarithmic PCM",
+                                0x0a: "AAC",
+                                0x0b: "Speex",
+                                0x0e: "MP3 8 kHz",
+                            },
+                            True,
+                        )
+                        codecs[key]["samples"] = []
+                    else:
+                        self.buf.skip(1)
+
+                    codecs[key]["samples"].append((self.buf.tell(), self.buf.unit, tmp))
+                case "video":
+                    key = (tag["stream-id"], tag["type"])
+
+                    tmp = self.buf.ru8()
+                    if tmp & 0x80:
+                        codec = self.buf.rs(4)
+                    else:
+                        codec = utils.unraw(
+                            tmp & 0x0f,
+                            1,
+                            {
+                                0x02: "H.263",
+                                0x03: "Screen video",
+                                0x04: "VP6",
+                                0x05: "VP6 with alpha",
+                                0x06: "Screen video v2",
+                                0x07: "H.264",
+                            },
+                            True,
+                        )
+
+                    if tmp & 0b01110000 == 0b1010000 and tmp & 0b00001111 != 0b00000100:
+                        self.buf.skip(1)
+
+                    if key not in codecs:
+                        codecs[key] = {}
+                        codecs[key]["codec"] = codec
+                        codecs[key]["samples"] = []
+
+                    codecs[key]["samples"].append((self.buf.tell(), self.buf.unit, tmp))
+                case "script":
+                    tag["payload"] = []
+                    while self.buf.hasunit():
+                        tag["payload"].append(self.read_amf())
+                case _:
+                    with self.buf.subunit():
+                        tag["blob"] = chew(self.buf, blob_mode=True)
+
+            self.buf.sapunit()
+            tag["prev-tag-size"] = self.buf.ru32()
+            meta["tags"].append(tag)
+
+        with self.buf:
+            meta["streams"] = []
+            for key, codec in codecs.items():
+                stream = {}
+                stream["codec"] = codec["codec"]
+                stream["samples"] = {}
+
+                ranges = utils.expand_ranges(secrets.get_parameter("0", stream, "ranges"), 0, len(codec["samples"]) - 1) or []
+
+                for i in ranges:
+                    self.buf.seek(codec["samples"][i][0])
+                    self.buf.pasunit(codec["samples"][i][1])
+
+                    sample: list | dict
+
+                    match key[1]:
+                        case "audio":
+                            match stream["codec"]:
+                                case "MP3":
+                                    sample = []
+                                    while self.buf.hasunit():
+                                        sample.append(FFMpreg.read_mp3_frame(self.buf))
+                                case _:
+                                    with self.buf.subunit():
+                                        sample = chew(self.buf, blob_mode=True)
+                        case "video":
+                            sample = {}
+
+                            match stream["codec"]:
+                                case "H.263":
+                                    sample["packets"] = []
+                                    while self.buf.hasunit():
+                                        sample["packets"].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+                                case "H.264":
+                                    if codec["samples"][i][2] & 0x80:
+                                        packet_type = codec["samples"][i][2] & 0x0f
+                                    else:
+                                        packet_type = self.buf.ru8()
+
+                                    sample["type"] = utils.unraw(
+                                        packet_type, 1, {0x00: "SequenceStart", 0x01: "CodedFrames", 0x02: "EOS"}, True
+                                    )
+                                    if packet_type in ("SequenceStart", "CodedFrames"):
+                                        sample["composition-time"] = self.buf.ru24()
+
+                                    match sample["type"]:
+                                        case "SequenceStart":
+                                            sample["configuration-version"] = self.buf.ru8()
+                                            sample["avc-profile-indication"] = self.buf.ru8()
+                                            sample["profile-compatibility"] = self.buf.ru8()
+                                            sample["avc-level-indication"] = self.buf.ru8()
+                                            sample["reserved1"] = self.buf.rb(6)
+                                            sample["length-size-minus-one"] = self.buf.rb(2)
+                                            codec["prefix-length"] = sample["length-size-minus-one"] + 1
+
+                                            sample["reserved2"] = self.buf.rb(3)
+                                            sample["sequence-parameter-set-count"] = self.buf.rb(5)
+                                            sample["sequence-parameter-sets"] = []
+                                            for i in range(0, sample["sequence-parameter-set-count"]):
+                                                self.buf.pasunit(self.buf.ru16())
+                                                sample["sequence-parameter-sets"].append(FFMpreg.read_h264_nalu(self.buf))
+                                                self.buf.sapunit()
+
+                                            sample["picture-parameter-set-count"] = self.buf.ru8()
+                                            sample["picture-parameter-sets"] = []
+                                            for i in range(0, sample["picture-parameter-set-count"]):
+                                                self.buf.pasunit(self.buf.ru16())
+                                                sample["picture-parameter-sets"].append(FFMpreg.read_h264_nalu(self.buf))
+                                                self.buf.sapunit()
+
+                                            if sample["avc-profile-indication"] not in (66, 77, 88):
+                                                sample["reserved3"] = self.buf.rb(6)
+                                                sample["chroma-format"] = self.buf.rb(2)
+                                                sample["reserved4"] = self.buf.rb(5)
+                                                sample["bit-depth-luma-minus-eight"] = self.buf.rb(3)
+                                                sample["reserved5"] = self.buf.rb(5)
+                                                sample["bit-depth-chroma-minus-eight"] = self.buf.rb(3)
+
+                                                if self.buf.hasunit():
+                                                    sample["picture-parameter-set-ext-count"] = self.buf.ru8()
+                                                    sample["picture-parameter-set-exts"] = []
+                                                    for i in range(0, sample["picture-parameter-set-ext-count"]):
+                                                        self.buf.pasunit(self.buf.ru16())
+                                                        sample["picture-parameter-set-exts"].append(
+                                                            FFMpreg.read_h264_nalu(self.buf)
+                                                        )
+                                                        self.buf.sapunit()
+                                        case "CodedFrames":
+                                            sample["nalus"] = []
+                                            while self.buf.hasunit():
+                                                self.buf.pasunit(
+                                                    int.from_bytes(self.buf.read(codec.get("prefix-length", 4)), "big")
+                                                )
+
+                                                sample["nalus"].append(FFMpreg.read_h264_nalu(self.buf))
+
+                                                self.buf.sapunit()
+                                        case _:
+                                            with self.buf.subunit():
+                                                sample["blob"] = chew(self.buf, blob_mode=True)
+                                case "hvc1" | "hev1":
+                                    if codec["samples"][i][2] & 0x80:
+                                        packet_type = codec["samples"][i][2] & 0x0f
+                                    else:
+                                        packet_type = self.buf.ru8()
+
+                                    sample["type"] = utils.unraw(
+                                        packet_type,
+                                        1,
+                                        {0x00: "SequenceStart", 0x01: "CodedFrames", 0x02: "EOS", 0x03: "CodedFramesX"},
+                                        True,
+                                    )
+
+                                    if packet_type in ("SequenceStart", "CodedFrames"):
+                                        sample["composition-time"] = self.buf.ru24()
+
+                                    match sample["type"]:
+                                        case "SequenceStart":
+                                            version = self.buf.ru8()
+                                            sample["version"] = version
+
+                                            sample["general-profile-space"] = self.buf.rb(2)
+                                            sample["general-tier-flag"] = self.buf.rb(1)
+                                            sample["general-profile-idc"] = self.buf.rb(5)
+
+                                            sample["profile-compatibility-flags"] = self.buf.ru32()
+                                            sample["constraint-indicator-flags"] = self.buf.ru48()
+                                            sample["level-idc"] = self.buf.ru8()
+                                            sample["min-spatial-segmentation-idc"] = self.buf.ru16()
+                                            sample["parallelism-type"] = self.buf.ru8()
+                                            sample["chroma-format"] = self.buf.ru8()
+                                            sample["bit-depth-luma-minus-eight"] = self.buf.ru8()
+                                            sample["bit-depth-chroma-minus-eight"] = self.buf.ru8()
+                                            sample["avg-frame-rate"] = self.buf.rfp16()
+
+                                            sample["constant-frame-rate"] = self.buf.rb(2)
+                                            sample["num-temporal-layers"] = self.buf.rb(3)
+                                            sample["temporal-id-nested"] = self.buf.rb(1)
+                                            sample["length-size-minus-one"] = self.buf.rb(2)
+                                            codec["prefix-length"] = sample["length-size-minus-one"] + 1
+
+                                            sample["array-count"] = self.buf.ru8()
+
+                                            sample["arrays"] = []
+                                            for i in range(0, sample["array-count"]):
+                                                array = {}
+                                                array["array-completeness"] = self.buf.rb(1)
+                                                array["reserved"] = self.buf.rb(1)
+                                                array["nal-unit-type"] = utils.unraw(
+                                                    self.buf.rb(6),
+                                                    1,
+                                                    FFMpreg.H265_NAL_UNIT_TYPES,
+                                                    True,
+                                                )
+                                                array["nalu-count"] = self.buf.ru16()
+                                                array["nalus"] = []
+                                                for j in range(0, array["nalu-count"]):
+                                                    entry: dict = {}
+                                                    entry["nalu-length"] = self.buf.ru16()
+
+                                                    self.buf.pasunit(entry["nalu-length"])
+
+                                                    entry["nalu"] = FFMpreg.read_h265_nalu(self.buf)
+
+                                                    self.buf.sapunit()
+
+                                                    array["nalus"].append(entry)
+
+                                                sample["arrays"].append(array)
+                                        case "CodedFrames" | "CodedFramesX":
+                                            sample["nalus"] = []
+                                            while self.buf.hasunit():
+                                                self.buf.pasunit(
+                                                    int.from_bytes(self.buf.read(codec.get("prefix-length", 4)), "big")
+                                                )
+
+                                                sample["nalus"].append(FFMpreg.read_h265_nalu(self.buf))
+
+                                                self.buf.sapunit()
+                                        case _:
+                                            with self.buf.subunit():
+                                                sample["blob"] = chew(self.buf, blob_mode=True)
+                                case "av01":
+                                    if codec["samples"][i][2] & 0x80:
+                                        packet_type = codec["samples"][i][2] & 0x0f
+                                    else:
+                                        packet_type = self.buf.ru8()
+
+                                    sample["type"] = utils.unraw(
+                                        packet_type,
+                                        1,
+                                        {
+                                            0x00: "SequenceStart",
+                                            0x01: "CodedFrames",
+                                            0x02: "EOS",
+                                            0x03: "CodedFramesX",
+                                            0x04: "Metadata",
+                                        },
+                                        True,
+                                    )
+
+                                    match sample["type"]:
+                                        case "SequenceStart":
+                                            temp = self.buf.ru8()
+                                            sample["version"] = temp & 0x7f
+                                            temp = self.buf.ru8()
+                                            sample["seq-profile"] = temp >> 5
+                                            sample["seq-level-idx-0"] = temp & 0x1f
+                                            temp = self.buf.ru8()
+                                            sample["seq-tier-0"] = bool(temp & 0x80)
+                                            sample["high-bitdepth"] = bool(temp & 0x40)
+                                            sample["twelve-bit"] = bool(temp & 0x20)
+                                            sample["monochrome"] = bool(temp & 0x10)
+                                            sample["chroma-subsampling-x"] = bool(temp & 0x08)
+                                            sample["chroma-subsampling-y"] = bool(temp & 0x04)
+                                            sample["chroma-sample-position"] = temp & 0x03
+                                            temp = self.buf.ru8()
+                                            sample["reserved"] = temp >> 5
+                                            sample["initial-presentation-delay-present"] = bool(temp & 0x10)
+                                            sample["initial-presentation-delay-minus-one"] = temp & 0x0f
+                                            sample["obus"] = []
+                                            while self.buf.hasunit():
+                                                sample["obus"].append(FFMpreg.read_av1_obu(self.buf))
+                                        case "CodedFrames" | "CodedFramesX":
+                                            sample["obus"] = []
+                                            while self.buf.hasunit():
+                                                sample["obus"].append(FFMpreg.read_av1_obu(self.buf))
+                                        case "Metadata":
+                                            sample["objects"] = []
+                                            while self.buf.hasunit():
+                                                sample["objects"].append(self.read_amf())
+                                        case _:
+                                            with self.buf.subunit():
+                                                sample["blob"] = chew(self.buf, blob_mode=True)
+                                case "vp09":
+                                    if codec["samples"][i][2] & 0x80:
+                                        packet_type = codec["samples"][i][2] & 0x0f
+                                    else:
+                                        packet_type = self.buf.ru8()
+
+                                    sample["type"] = utils.unraw(
+                                        packet_type,
+                                        1,
+                                        {
+                                            0x00: "SequenceStart",
+                                            0x01: "CodedFrames",
+                                            0x02: "EOS",
+                                            0x03: "CodedFramesX",
+                                            0x04: "Metadata",
+                                        },
+                                        True,
+                                    )
+
+                                    match sample["type"]:
+                                        case "SequenceStart":
+                                            sample["profile"] = self.buf.ru8()
+                                            sample["level"] = self.buf.ru8()
+                                            sample["bit-depth"] = self.buf.ru8()
+                                            sample["chroma-subsampling"] = self.buf.ru8()
+                                            sample["video-full-range-flag"] = self.buf.ru8()
+                                            sample["reserved"] = self.buf.rh(3)
+                                        case "CodedFrames" | "CodedFramesX":
+                                            sample["packets"] = []
+                                            while self.buf.hasunit():
+                                                sample["packets"].append(FFMpreg.read_vp9_packet(self.buf))
+                                        case _:
+                                            with self.buf.subunit():
+                                                sample["blob"] = chew(self.buf, blob_mode=True)
+                                case _:
+                                    with self.buf.subunit():
+                                        sample = chew(self.buf, blob_mode=True)
+
+                    self.buf.sapunit()
+                    stream["samples"][i] = sample
+
+                meta["streams"].append(stream)
+
+        return meta
