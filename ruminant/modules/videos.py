@@ -5142,7 +5142,7 @@ class FlashVideoModule(module.RuminantModule):
                                     sample["type"] = utils.unraw(
                                         packet_type, 1, {0x00: "SequenceStart", 0x01: "CodedFrames", 0x02: "EOS"}, True
                                     )
-                                    if packet_type in ("SequenceStart", "CodedFrames"):
+                                    if sample["type"] in ("SequenceStart", "CodedFrames"):
                                         sample["composition-time"] = self.buf.ru24()
 
                                     match sample["type"]:
@@ -5213,7 +5213,7 @@ class FlashVideoModule(module.RuminantModule):
                                         True,
                                     )
 
-                                    if packet_type in ("SequenceStart", "CodedFrames"):
+                                    if sample["type"] in ("SequenceStart", "CodedFrames"):
                                         sample["composition-time"] = self.buf.ru24()
 
                                     match sample["type"]:
