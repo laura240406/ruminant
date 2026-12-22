@@ -5047,6 +5047,7 @@ class FlashVideoModule(module.RuminantModule):
                                 0x06: "Nellymoser",
                                 0x07: "G.711 A-law logarithmic PCM",
                                 0x08: "G.711 mu-law logarithmic PCM",
+                                0x09: "Opus",
                                 0x0a: "AAC",
                                 0x0b: "Speex",
                                 0x0e: "MP3 8 kHz",
