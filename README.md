@@ -134,6 +134,7 @@ Ruminant is still in early alpha but it can already process the following file t
 * FL Studio project files
 * Mestrelab Research MNova files
 * FLV files
+* Google Pixel FBPK files
 
 ## Video codecs
 Ruminant can extract and parse data units of specific codecs from specific containers.

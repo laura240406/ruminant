@@ -317,3 +317,75 @@ class AndroidBootImgModule(module.RuminantModule):
                 meta["unknown"] = True
 
         return meta
+
+
+@module.register
+class FbPackModule(module.RuminantModule):
+    desc = "Google Pixel fbpack files."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(4) == b"FBPK"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "fbpk"
+
+        self.buf.skip(4)
+
+        meta["header"] = {}
+        meta["header"]["version"] = self.buf.ru32l()
+
+        match meta["header"]["version"]:
+            case 2:
+                self.buf.pasunit(self.buf.ru32l() - 12)
+
+                meta["header"]["pack-entry-length"] = self.buf.ru32l()
+                meta["header"]["platform"] = self.buf.rs(16)
+                meta["header"]["build-version"] = self.buf.rs(64)
+                meta["header"]["slot-type"] = self.buf.ru32l()
+                meta["header"]["data-align"] = self.buf.ru32l()
+                meta["header"]["entry-count"] = self.buf.ru32l()
+                meta["header"]["total-size"] = self.buf.ru32l()
+
+                self.buf.sapunit()
+
+                self.buf.pasunit(meta["header"]["total-size"] - self.buf.tell())
+
+                meta["entries"] = []
+                for i in range(0, meta["header"]["entry-count"]):
+                    entry = {}
+                    self.buf.pasunit(meta["header"]["pack-entry-length"])
+
+                    entry["type"] = utils.unraw(
+                        self.buf.ru32l(),
+                        4,
+                        {0x00000000: "PARTITION_TABLE", 0x00000001: "PARTITION_DATA", 0x00000002: "SIDELOAD_DATA"},
+                        True,
+                    )
+
+                    entry["name"] = self.buf.rs(36)
+                    entry["product"] = self.buf.rs(40)
+                    entry["offset"] = self.buf.ru64l()
+                    entry["size"] = self.buf.ru64l()
+                    entry["slotted"] = self.buf.ru32l()
+                    entry["crc32"] = self.buf.ru32l()
+
+                    self.buf.sapunit()
+                    meta["entries"].append(entry)
+
+                self.buf.sapunit()
+
+                with self.buf:
+                    for entry in meta["entries"]:
+                        self.buf.seek(entry["offset"])
+                        self.buf.pasunit(entry["size"])
+
+                        with self.buf.subunit():
+                            entry["blob"] = chew(self.buf)
+
+                        self.buf.sapunit()
+            case _:
+                meta["unknown"] = True
+
+        return meta
