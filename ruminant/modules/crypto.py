@@ -2123,3 +2123,21 @@ class AesCryptModule(module.RuminantModule):
         self.buf.skip(self.buf.available())
 
         return meta
+
+
+@module.register
+class PkcxModuleModule(module.RuminantModule):
+    desc = "PKCX signature files."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(4) == b"PKCX"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "pkcx-signature"
+
+        self.buf.skip(4)
+        meta["signature"] = utils.read_der(self.buf)
+
+        return meta
