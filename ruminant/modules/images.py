@@ -3501,3 +3501,176 @@ class JxlContainerModule(module.RuminantModule):
         self.buf.skip(12)
 
         return meta
+
+
+@module.register
+class Jpeg2000Module(module.RuminantModule):
+    desc = "JPEG2000 codestreams."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(2) == b"\xff\x4f"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "jpeg2000"
+
+        meta["chunks"] = []
+        should_break = False
+        root = meta["chunks"]
+        roots = []
+        while self.buf.available() and not should_break:
+            chunk: dict = {}
+
+            assert self.buf.ru8() == 0xff, "wrong marker prefix"
+            chunk["type"] = utils.unraw(
+                self.buf.ru8(),
+                1,
+                {0x4f: "SOC", 0x51: "SIZ", 0x52: "COD", 0x5c: "QCD", 0x64: "COM", 0x90: "SOT", 0xd9: "EOC", 0x93: "SOD"},
+                True,
+            )
+
+            match chunk["type"]:
+                case "SOC":
+                    pass
+                case "SIZ":
+                    self.buf.pasunit(self.buf.ru16() - 2)
+
+                    chunk["profile"] = self.buf.ru16()
+                    chunk["grid-width"] = self.buf.ru32()
+                    chunk["grid-height"] = self.buf.ru32()
+                    chunk["grid-x-offset"] = self.buf.ru32()
+                    chunk["grid-y-offset"] = self.buf.ru32()
+                    chunk["tile-width"] = self.buf.ru32()
+                    chunk["tile-height"] = self.buf.ru32()
+                    chunk["tile-x-offset"] = self.buf.ru32()
+                    chunk["tile-y-offset"] = self.buf.ru32()
+                    chunk["component-count"] = self.buf.ru16()
+                    chunk["components"] = [
+                        {
+                            "signed": bool(self.buf.rb(1)),
+                            "bit-depth": self.buf.rb(7) + 1,
+                            "horizontal-sample-separation": self.buf.ru8(),
+                            "vertical-sample-separation": self.buf.ru8(),
+                        }
+                        for i in range(0, chunk["component-count"])
+                    ]
+
+                    self.buf.sapunit()
+                case "COD":
+                    self.buf.pasunit(self.buf.ru16() - 2)
+
+                    chunk["scod"] = utils.unpack_flags(
+                        self.buf.ru8(), ((0, "precinct-sizes-present"), (1, "sop-present"), (2, "eph-present"))
+                    )
+                    chunk["progression-order"] = utils.unraw(
+                        self.buf.ru8(), 1, {0x00: "LRCP", 0x01: "RLCP", 0x02: "RPCL", 0x03: "PCRL", 0x04: "CPRL"}, True
+                    )
+                    chunk["layer-count"] = self.buf.ru16()
+                    chunk["multiple-component-transform"] = utils.unraw(
+                        self.buf.ru8(),
+                        1,
+                        {
+                            0x00: "None",
+                            0x01: "ICT/RCT",
+                        },
+                        True,
+                    )
+                    chunk["dwt-level-count"] = self.buf.ru8()
+                    chunk["code-block-width"] = 2 ** ((self.buf.ru8() & 0x0f) + 2)
+                    chunk["code-block-height"] = 2 ** ((self.buf.ru8() & 0x0f) + 2)
+                    chunk["ebcot"] = utils.unpack_flags(
+                        self.buf.ru8(),
+                        (
+                            (0, "selective-arithmetic-coding-bypass"),
+                            (1, "reset-context-probabilities-on-coding-pass-boundaries"),
+                            (2, "termination-on-each-coding-pass"),
+                            (3, "vertically-causal-context"),
+                            (4, "predictable-termination"),
+                            (5, "segmentation-symbols"),
+                        ),
+                    )
+                    chunk["transformation"] = utils.unraw(
+                        self.buf.ru8(),
+                        1,
+                        {
+                            0x00: "ICT",
+                            0x01: "RCT",
+                        },
+                        True,
+                    )
+
+                    if "precinct-sizes-present" in chunk["scod"]["names"]:
+                        chunk["precinct-sizes"] = [
+                            (2 ** self.buf.rb(4), 2 ** self.buf.rb(4)) for i in range(0, chunk["dwt-level-count"])
+                        ]
+
+                    self.buf.sapunit()
+                case "QCD":
+                    self.buf.pasunit(self.buf.ru16() - 2)
+
+                    chunk["length"] = self.buf.unit
+
+                    self.buf.sapunit()
+                case "COM":
+                    self.buf.pasunit(self.buf.ru16() - 2)
+
+                    chunk["comment-type"] = utils.unraw(self.buf.ru16(), 2, {0x0000: "General use", 0x0001: "Latin-9"}, True)
+
+                    match chunk["comment-type"]:
+                        case "General use":
+                            chunk["comment"] = self.buf.rh(self.buf.unit)
+                        case "Latin-9":
+                            chunk["comment"] = self.buf.rs(self.buf.unit, "latin-9")
+                        case _:
+                            chunk["comment"] = self.buf.rh(self.buf.unit)
+                            chunk["unknown"] = True
+
+                    self.buf.sapunit()
+                case "SOT":
+                    with self.buf:
+                        self.buf.skip(4)
+                        length = self.buf.ru32()
+
+                        if length > 0:
+                            length -= 2
+                        else:
+                            pos = self.buf.tell()
+                            self.buf.search(b"\xff\xd9")
+                            length = self.buf.tell() - pos
+
+                    self.buf.pasunit(length)
+                    roots.append(root)
+
+                    self.buf.pasunit(self.buf.ru16() - 2)
+
+                    chunk["tile-index"] = self.buf.ru16()
+                    chunk["tile-length"] = self.buf.ru32()
+                    chunk["tile-part-index"] = self.buf.ru8()
+                    chunk["tile-part-count"] = self.buf.ru8()
+
+                    chunk["children"] = []
+                    root.append(chunk)
+                    root = chunk["children"]
+
+                    self.buf.sapunit()
+                    continue
+                case "SOD":
+                    root.append(chunk)
+                    root = roots.pop()
+                    self.buf.sapunit()
+                case "EOC":
+                    pass
+                case _:
+                    if len(roots):
+                        root.append(chunk)
+                        root = roots.pop()
+                        self.buf.sapunit()
+                        continue
+                    else:
+                        chunk["unknown"] = True
+                        should_break = True
+
+            root.append(chunk)
+
+        return meta

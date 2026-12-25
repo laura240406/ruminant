@@ -1444,12 +1444,13 @@ class IsoModule(module.RuminantModule):
 
                 if typ != "owma":
                     self.read_more(atom)
-        elif typ in ("lpcm", "beam"):
-            pass
+        elif typ == "jp2c":
+            with self.buf.subunit():
+                atom["data"]["blob"] = chew(self.buf)
         elif typ == "mdat":
             with self.buf.subunit():
                 atom["data"]["blob"] = chew(self.buf, blob_mode=True)
-        elif typ[0] == "\x00" or typ in ("mdat", "wide", "jp2c", "bnum"):
+        elif typ[0] == "\x00" or typ in ("mdat", "wide", "bnum", "lpcm", "beam"):
             pass
         else:
             atom["unknown"] = True
