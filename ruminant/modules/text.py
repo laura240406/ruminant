@@ -4,6 +4,8 @@ from . import chew
 import json
 import base64
 import binascii
+import struct
+from xml.etree import ElementTree as ET
 
 
 @module.register
@@ -114,7 +116,6 @@ class ZeroesModule(module.RuminantModule):
 
 @module.register
 class AndroidXmlModule(module.RuminantModule):
-    dev = True
     desc = "Android binary XML files."
 
     @staticmethod
@@ -185,14 +186,66 @@ class AndroidXmlModule(module.RuminantModule):
                     self.buf.skip(2)
             case "RES_XML_RESOURCE_MAP_TYPE":
                 chunk["data"] = [self.buf.ru32l() for i in range(0, self.buf.unit // 4)]
-            case "RES_XML_START_NAMESPACE_TYPE" | "RES_XML_START_ELEMENT_TYPE":
-                chunk["data"] = {}
-                chunk["data"]["line-number"] = self.buf.ru32l()
-                chunk["data"]["comment-index"] = self.buf.ri32l()
-            case "RES_XML_END_ELEMENT_TYPE" | "RES_XML_END_NAMESPACE_TYPE":
-                chunk["data"] = {}
-                chunk["data"]["ns-index"] = self.buf.ri32l()
-                chunk["data"]["name-index"] = self.buf.ri32l()
+            case "RES_XML_START_NAMESPACE_TYPE":
+                chunk["data"] = {
+                    "line-number": self.buf.ru32l(),
+                    "comment-index": self.buf.ri32l(),
+                    "prefix-index": self.buf.ri32l(),
+                    "uri-index": self.buf.ri32l(),
+                }
+            case "RES_XML_END_NAMESPACE_TYPE":
+                chunk["data"] = {
+                    "prefix-index": self.buf.ri32l(),
+                    "uri-index": self.buf.ri32l(),
+                }
+            case "RES_XML_START_ELEMENT_TYPE":
+                data = {
+                    "line-number": self.buf.ru32l(),
+                    "comment-index": self.buf.ri32l(),
+                    "ns-index": self.buf.ri32l(),
+                    "name-index": self.buf.ri32l(),
+                    "attribute-start": self.buf.ru16l(),
+                    "attribute-size": self.buf.ru16l(),
+                    "attribute-count": self.buf.ru16l(),
+                    "id-index": self.buf.ru16l(),
+                    "class-index": self.buf.ru16l(),
+                    "style-index": self.buf.ru16l(),
+                    "attributes": [],
+                }
+                for _ in range(data["attribute-count"]):
+                    attr_ns = self.buf.ri32l()
+                    attr_name = self.buf.ri32l()
+                    raw_val = self.buf.ri32l()
+                    val_size = self.buf.ru16l()
+                    val_res0 = self.buf.ru8()
+                    val_type = self.buf.ru8()
+                    val_data = self.buf.ru32l()
+                    if val_size > 8:
+                        self.buf.skip(val_size - 8)
+                    data["attributes"].append({
+                        "ns-index": attr_ns,
+                        "name-index": attr_name,
+                        "raw-value-index": raw_val,
+                        "typed-value": {
+                            "size": val_size,
+                            "res0": val_res0,
+                            "type": val_type,
+                            "data": val_data,
+                        },
+                    })
+                chunk["data"] = data
+            case "RES_XML_CDATA_TYPE":
+                chunk["data"] = {
+                    "line-number": self.buf.ru32l(),
+                    "comment-index": self.buf.ri32l(),
+                    "data-index": self.buf.ri32l(),
+                    "typed-value": {
+                        "size": self.buf.ru16l(),
+                        "res0": self.buf.ru8(),
+                        "type": self.buf.ru8(),
+                        "data": self.buf.ru32l(),
+                    },
+                }
             case _:
                 chunk["unknown"] = True
 
@@ -200,10 +253,126 @@ class AndroidXmlModule(module.RuminantModule):
 
         return chunk
 
+    def reconstruct(self, root_chunk: dict) -> str:
+        subchunks = root_chunk["subchunks"]
+
+        strings: list = []
+        namespaces = {}
+        active_ns_stack = []
+
+        root = None
+        elem_stack: list = []
+
+        prefix: str | None
+
+        def get_str(i: int) -> str:
+            if 0 <= i < len(strings):
+                return strings[i]
+
+            return ""
+
+        def decode_tv(tv, i: int) -> str:
+            val_type = tv.get("type", 0)
+            data = tv.get("data", 0)
+
+            if val_type == 0x03:
+                return get_str(data if data >= 0 else i)
+            elif val_type == 0x01:
+                return f"@0x{data:08x}"
+            elif val_type == 0x02:
+                return f"?0x{data:08x}"
+            elif val_type == 0x10:
+                signed = struct.unpack("<i", struct.pack("<I", data & 0xffffffff))[0]
+                return str(signed)
+            elif val_type == 0x11:
+                return f"0x{data:x}"
+            elif val_type == 0x12:
+                return "true" if data != 0 else "false"
+            elif val_type == 0x04:
+                flt = struct.unpack("<f", struct.pack("<I", data & 0xffffffff))[0]
+                return str(flt)
+            elif i >= 0:
+                return get_str(i)
+
+            return f"0x{data:x}"
+
+        for chunk in subchunks:
+            ctype = chunk.get("type")
+            data = chunk.get("data")
+
+            if ctype == "RES_STRING_POOL_TYPE" and isinstance(data, dict):
+                strings = [str(s) for s in data.get("strings", [])]
+
+            elif ctype == "RES_XML_START_NAMESPACE_TYPE" and isinstance(data, dict):
+                prefix = get_str(data.get("prefix-index", -1))
+                uri = get_str(data.get("uri-index", -1))
+                if prefix and uri:
+                    namespaces[uri] = prefix
+                    active_ns_stack.append((prefix, uri))
+
+            elif ctype == "RES_XML_END_NAMESPACE_TYPE":
+                if active_ns_stack:
+                    active_ns_stack.pop()
+
+            elif ctype == "RES_XML_START_ELEMENT_TYPE" and isinstance(data, dict):
+                tag = get_str(data.get("name-index", -1)) or "element"
+                ns_idx = data.get("ns-index", -1)
+                if ns_idx >= 0:
+                    uri = get_str(ns_idx)
+                    prefix = namespaces.get(uri)
+                    qname = f"{prefix}:{tag}" if prefix else tag
+                else:
+                    qname = tag
+
+                attribs = {}
+                if root is None and namespaces:
+                    for uri, prefix in namespaces.items():
+                        attribs[f"xmlns:{prefix}"] = uri
+
+                for attr in data.get("attributes", []):
+                    attr_name = get_str(attr.get("name-index", -1)) or "attr"
+                    attr_ns_idx = attr.get("ns-index", -1)
+                    if attr_ns_idx >= 0:
+                        uri = get_str(attr_ns_idx)
+                        prefix = namespaces.get(uri)
+                        attr_qname = f"{prefix}:{attr_name}" if prefix else attr_name
+                    else:
+                        attr_qname = attr_name
+
+                    raw_idx = attr.get("raw-value-index", -1)
+                    tv = attr.get("typed-value", {})
+                    attribs[attr_qname] = decode_tv(tv, raw_idx)
+
+                elem = ET.Element(qname, attribs)
+                if elem_stack:
+                    elem_stack[-1].append(elem)
+                else:
+                    root = elem
+                elem_stack.append(elem)
+
+            elif ctype == "RES_XML_CDATA_TYPE" and isinstance(data, dict):
+                if elem_stack:
+                    text = get_str(data.get("data-index", -1))
+                    if text:
+                        cur = elem_stack[-1]
+                        cur.text = (cur.text or "") + text
+
+            elif ctype == "RES_XML_END_ELEMENT_TYPE":
+                if elem_stack:
+                    elem_stack.pop()
+
+        if root is None:
+            return ""
+
+        ET.indent(root, space="  ")
+        body = ET.tostring(root, encoding="unicode")
+        return f'<?xml version="1.0" encoding="utf-8"?>\n{body}\n'
+
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
         meta["type"] = "android-xml"
 
         meta["root-chunk"] = self.read_chunk()
+        meta["content"] = chew(self.reconstruct(meta["root-chunk"]).encode("utf-8"))
 
         return meta
