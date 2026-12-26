@@ -976,7 +976,7 @@ class AffinityModuleModule(module.RuminantModule):
 
                             if striping or (not has_zstd and mode == 2):
                                 with self.buf.subunit():
-                                    entry["raw-blob"] = chew(self.buf)
+                                    entry["raw-blob"] = chew(self.buf, blob_mode=True)
 
                                 entry["unknown"] = True
                             else:
@@ -999,7 +999,7 @@ class AffinityModuleModule(module.RuminantModule):
                                 fd.close()
                         else:
                             with self.buf.subunit():
-                                entry["raw-blob"] = chew(self.buf)
+                                entry["raw-blob"] = chew(self.buf, blob_mode=True)
 
                             entry["unknown"] = True
 
@@ -1074,12 +1074,276 @@ class AffinityModuleModule(module.RuminantModule):
 
 @module.register
 class AffinityStructModule(module.RuminantModule):
-    dev = True
     desc = "Affinity serialized structures."
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
         return buf.peek(4) == b"\x00\xffKS"
+
+    def read_properties(self, with_idtag=True) -> list:
+        props = []
+
+        should_break = False
+        while not should_break and self.buf.hasunit():
+            prop: dict = {}
+            is_array = self.buf.rb(1)
+            typ = self.buf.rb(7)
+
+            if with_idtag and typ != 0x00:
+                prop["tag"] = self.buf.rs(4)[::-1]
+
+            match typ:
+                case 0x00:
+                    prop["type"] = "end"
+                    break
+                case 0x01:
+                    prop["type"] = "int8"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ri8l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ri8l()
+                case 0x02:
+                    prop["type"] = "int16"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ri16l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ri16l()
+                case 0x03:
+                    prop["type"] = "int32"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ri32l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ri32l()
+                case 0x04:
+                    prop["type"] = "int64"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ri64l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ri64l()
+                case 0x05:
+                    prop["type"] = "uint8"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ru8l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ru8l()
+                case 0x06:
+                    prop["type"] = "uint16"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ru16l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ru16l()
+                case 0x07:
+                    prop["type"] = "uint32"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ru32l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ru32l()
+                case 0x08:
+                    prop["type"] = "uint64"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.ru64l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ru64l()
+                case 0x09:
+                    prop["type"] = "float"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.rf32l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.rf32l()
+                case 0x0a:
+                    prop["type"] = "double"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.rf64l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.rf64l()
+                case 0x29:
+                    prop["type"] = "boolean"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        blob = self.buf.read((prop["count"] + 7) // 8)
+                        prop["value"] = [bool(blob[i // 8] & (1 << (i % 8))) for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = bool(self.buf.ru8())
+                case 0x2a:
+                    prop["type"] = "enum"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["scheme-version"] = self.buf.ru16l()
+                        prop["value"] = [self.buf.ru16l() for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.ru16l()
+                        prop["scheme-version"] = self.buf.ru16l()
+                case 0x2b:
+                    prop["type"] = "utf8-string"
+                    self.buf.pasunit(self.buf.ru32l() + (4 if is_array else 0))
+
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.rs(self.buf.ru32l()) for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.rs(self.buf.unit)
+                    self.buf.sapunit()
+                case 0x2c:
+                    prop["type"] = "propert-struct"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        stride = self.buf.ru16l()
+                        prop["value"] = [self.buf.rh(stride) for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.rh(self.buf.ru16l())
+                case 0x2d:
+                    assert not is_array
+                    prop["type"] = "raw-bytes"
+                    prop["value"] = self.buf.rh(self.buf.ru32l())
+                case 0x30:
+                    prop["type"] = "property-data-stream"
+                    prop["value"] = {"version": self.buf.ru16l(), "properties": self.read_properties(False)}
+                case 0x31:
+                    prop["type"] = "serialized-object"
+                    count = self.buf.ru32l() if is_array else 1
+                    items = []
+                    for i in range(0, count):
+                        item = {}
+                        item["kind"] = utils.unraw(self.buf.ru8(), 1, {0x00: "null", 0x01: "inline", 0x02: "back-ref"}, True)
+
+                        match item["kind"]:
+                            case "null":
+                                pass
+                            case "inline":
+                                item["object-id"] = self.buf.ru32l()
+                                item["class-chain"] = []
+
+                                while True:
+                                    cl = {}
+                                    cl["kind"] = utils.unraw(
+                                        self.buf.ru8(), 1, {0x00: "new", 0x01: "back-ref", 0x02: "end"}, True
+                                    )
+
+                                    match cl["kind"]:
+                                        case "new":
+                                            cl["uid"] = self.buf.rs(4)[::-1]
+                                            cl["version"] = self.buf.ru16l()
+                                            cl["properties"] = self.read_properties()
+                                        case "back-ref":
+                                            cl["uid"] = self.buf.rs(4)[::-1]
+                                        case "end":
+                                            break
+
+                                    item["class-chain"].append(cl)
+
+                                    if cl["kind"] == "back-ref":
+                                        break
+
+                                item["properties"] = self.read_properties()
+                            case "back-ref":
+                                item["object-id"] = self.buf.ru32l()
+
+                        items.append(item)
+
+                    if is_array:
+                        prop["count"] = count
+                        prop["value"] = items
+                    else:
+                        prop["value"] = items[0]
+                case 0x32:
+                    prop["type"] = "inline-class"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = {}
+                        prop["value"]["uid"] = self.buf.rs(4)[::-1]
+                        prop["value"]["version"] = self.buf.ru16l()
+
+                        prop["value"]["properties"] = []
+                        for i in range(0, prop["count"]):
+                            if self.buf.ru8():
+                                prop["value"]["properties"].append(self.read_properties())
+                            else:
+                                prop["value"]["properties"].append(None)
+                    else:
+                        prop["value"] = {}
+                        prop["value"]["class-chain"] = []
+
+                        if self.buf.ru8():
+                            prop["value"]["uid"] = self.buf.rs(4)[::-1]
+                            prop["value"]["version"] = self.buf.ru16l()
+                            prop["value"]["properties"] = self.read_properties()
+                case 0x33:
+                    assert not is_array
+                    prop["type"] = "delay-load-holder"
+                    prop["value"] = {"uid": self.buf.rs(4)[::-1], "path": self.buf.rs(self.buf.ru32l())}
+                case 0x34 | 0x2f:
+                    prop["type"] = "fixed"
+                    if is_array:
+                        prop["count"] = self.buf.ru32l()
+                        prop["value"] = [self.buf.rh(4) for i in range(0, prop["count"])]
+                    else:
+                        prop["value"] = self.buf.rh(4)
+                case _:
+                    if typ >= 0x0b and typ <= 0x0f:
+                        prop["type"] = "uint8-vector"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [[self.buf.ru8l() for i in range(0, typ - 0x09)] for j in range(0, prop["count"])]
+                        else:
+                            prop["value"] = [self.buf.ru8l() for i in range(0, typ - 0x09)]
+                    elif typ >= 0x10 and typ <= 0x14:
+                        prop["type"] = "uint16-vector"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [[self.buf.ru16l() for i in range(0, typ - 0x0e)] for j in range(0, prop["count"])]
+                        else:
+                            prop["value"] = [self.buf.ru16l() for i in range(0, typ - 0x0e)]
+                    elif typ >= 0x15 and typ <= 0x19:
+                        prop["type"] = "uint32-vector"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [[self.buf.ru32l() for i in range(0, typ - 0x13)] for j in range(0, prop["count"])]
+                        else:
+                            prop["value"] = [self.buf.ru32l() for i in range(0, typ - 0x13)]
+                    elif typ >= 0x1a and typ <= 0x1e:
+                        prop["type"] = "uint64-vector"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [[self.buf.ru64l() for i in range(0, typ - 0x18)] for j in range(0, prop["count"])]
+                        else:
+                            prop["value"] = [self.buf.ru64l() for i in range(0, typ - 0x18)]
+                    elif typ >= 0x1f and typ <= 0x23:
+                        prop["type"] = "float-vector"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [[self.buf.rf32l() for i in range(0, typ - 0x1d)] for j in range(0, prop["count"])]
+                        else:
+                            prop["value"] = [self.buf.rf32l() for i in range(0, typ - 0x1d)]
+                    elif typ >= 0x24 and typ <= 0x28:
+                        prop["type"] = "double-vector"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [[self.buf.rf64l() for i in range(0, typ - 0x22)] for j in range(0, prop["count"])]
+                        else:
+                            prop["value"] = [self.buf.rf64l() for i in range(0, typ - 0x22)]
+                    elif typ >= 0x35 and typ <= 0x74:
+                        prop["type"] = "opaque-struct"
+                        if is_array:
+                            prop["count"] = self.buf.ru32l()
+                            prop["value"] = [self.buf.rh(typ - 0x34) for i in range(0, prop["count"])]
+                        else:
+                            prop["value"] = self.buf.rh(typ - 0x34)
+                    else:
+                        raise ValueError(f"Unknown type (0x{hex(typ)[2:].zfill(2)}, {is_array})")
+
+            props.append(prop)
+
+        return props
 
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
@@ -1087,28 +1351,12 @@ class AffinityStructModule(module.RuminantModule):
 
         self.buf.skip(4)
         meta["version"] = self.buf.ru16l()
-        meta["root-tag"] = self.buf.rs(4)
+        meta["root-tag"] = self.buf.rs(4)[::-1]
         meta["root-version"] = self.buf.ru16l()
 
         if meta["version"] >= 2:
             meta["build-number"] = self.buf.ru32l()
 
-        meta["properties"] = []
-        should_break = False
-        while not should_break:
-            prop: dict = {}
-            is_array = self.buf.rb(1)
-            typ = self.buf.rb(7)
-
-            match typ:
-                case 0x00:
-                    prop["type"] = "end"
-                    should_break = True
-                case _:
-                    prop["type"] = f"unknown (0x{hex(typ)[2:].zfill(2)}, {is_array})"
-                    prop["unknown"] = True
-                    should_break = True
-
-            meta["properties"].append(prop)
+        meta["properties"] = self.read_properties()
 
         return meta
