@@ -788,6 +788,72 @@ class AffinityModuleModule(module.RuminantModule):
     def identify(buf: Buf, ctx={}) -> bool:
         return buf.peek(4) == b"\x00\xffKA"
 
+    def pred(self, fd, mode, length, chunk_size=65536):
+        if mode == 0:
+            return
+
+        width = 1 << (mode - 1)
+        mask = (1 << (8 * width)) - 1
+        prev = 0
+
+        aligned_chunk = max(width, (chunk_size // width) * width)
+        buf = bytearray(aligned_chunk)
+        mv = memoryview(buf)
+
+        remaining = length
+        offset = 0
+        while remaining > 0:
+            to_read = min(aligned_chunk, remaining)
+            chunk = fd.read(to_read)
+            if not chunk:
+                break
+
+            n_bytes = len(chunk)
+            n_elems = n_bytes // width
+            usable_bytes = n_elems * width
+
+            buf[:usable_bytes] = chunk[:usable_bytes]
+
+            if width == 1:
+                for j in range(n_elems):
+                    val = (buf[j] + prev) & 0xff
+                    buf[j] = val
+                    prev = val
+            elif width == 2:
+                for j in range(0, usable_bytes, 2):
+                    val = buf[j] | (buf[j + 1] << 8)
+                    val = (val + prev) & 0xffff
+                    buf[j] = val & 0xff
+                    buf[j + 1] = (val >> 8) & 0xff
+                    prev = val
+            elif width == 4:
+                for j in range(0, usable_bytes, 4):
+                    val = buf[j] | (buf[j + 1] << 8) | (buf[j + 2] << 16) | (buf[j + 3] << 24)
+                    val = (val + prev) & 0xffffffff
+                    buf[j] = val & 0xff
+                    buf[j + 1] = (val >> 8) & 0xff
+                    buf[j + 2] = (val >> 16) & 0xff
+                    buf[j + 3] = (val >> 24) & 0xff
+                    prev = val
+            else:
+                for j in range(0, usable_bytes, width):
+                    val = int.from_bytes(mv[j : j + width], "little")
+                    val = (val + prev) & mask
+                    buf[j : j + width] = val.to_bytes(width, "little")
+                    prev = val
+
+            fd.seek(offset, 0)
+            fd.write(mv[:usable_bytes])
+
+            offset += usable_bytes
+            remaining -= usable_bytes
+
+            if usable_bytes != n_bytes:
+                break
+
+        assert fd.tell() == length
+        fd.seek(0)
+
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
         meta["type"] = "affinity"
@@ -885,20 +951,52 @@ class AffinityModuleModule(module.RuminantModule):
                         self.buf.seek(entry["offset"] + 4)
                         self.buf.pasunit(entry["compressed-size"])
 
-                        if fat["meta"] in ("#FT3", "#FT4") and entry["compression"] in (2, 66):
-                            if has_zstd:
+                        if fat["meta"] in ("#FAT", "#FT2"):
+                            match entry["compression"]:
+                                case 0x00:
+                                    with self.buf.subunit():
+                                        entry["blob"] = chew(self.buf)
+                                case 0x01 | 0x41 | 0x81 | 0xc1:
+                                    fd = utils.tempfd()
+                                    utils.stream_zlib(self.buf, fd, self.buf.unit)
+                                    length = fd.tell()
+                                    fd.seek(0)
+                                    self.pred(fd, entry["compression"] >> 6, length)
+                                    entry["blob"] = chew(fd)
+                                    fd.close()
+                                case _:
+                                    with self.buf.subunit():
+                                        entry["raw-blob"] = chew(self.buf)
+
+                                    entry["unknown"] = True
+                        elif fat["meta"] in ("#FT3", "#FT4"):
+                            mode = entry["compression"] & 0x03
+                            striping = (entry["compression"] & 0x20) >> 4
+                            prediction = entry["compression"] >> 6
+
+                            if striping or (not has_zstd and mode == 2):
+                                with self.buf.subunit():
+                                    entry["raw-blob"] = chew(self.buf)
+
+                                entry["unknown"] = True
+                            else:
                                 fd = utils.tempfd()
-                                decompressor = zstd.ZstdDecompressor()
-                                utils.stream_generic(decompressor, self.buf, fd, self.buf.unit)
+                                match mode:
+                                    case 0:
+                                        utils.dd(self.buf, fd, self.buf.unit)
+                                    case 1:
+                                        utils.stream_zlib(self.buf, fd, self.buf.unit)
+                                    case 2:
+                                        assert has_zstd
+                                        decompressor = zstd.ZstdDecompressor()
+                                        utils.stream_generic(decompressor, self.buf, fd, self.buf.unit)
+
+                                length = fd.tell()
                                 fd.seek(0)
+                                self.pred(fd, prediction, length)
+
                                 entry["blob"] = chew(fd)
                                 fd.close()
-                            else:
-                                with self.buf.subunit():
-                                    entry["blob"] = chew(self.buf)
-                        elif entry["compression"] == 0:
-                            with self.buf.subunit():
-                                entry["blob"] = chew(self.buf)
                         else:
                             with self.buf.subunit():
                                 entry["raw-blob"] = chew(self.buf)

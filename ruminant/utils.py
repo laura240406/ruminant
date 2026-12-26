@@ -326,6 +326,17 @@ def stream_generic(decompressor, src, dst, compressed_size, chunk_size=1 << 24):
     src.seek(-len(decompressor.unused_data), 1)
 
 
+# just copy stream
+def dd(src, dst, size, chunk_size=1 << 24):
+    while size > 0:
+        chunk = src.read(min(chunk_size, size))
+        if len(chunk) == 0:
+            break
+
+        dst.write(chunk)
+        size -= len(chunk)
+
+
 # stream zlib compressed data from src to dst
 def stream_zlib(src, dst, compressed_size, chunk_size=1 << 24, revert=False):
     remaining = compressed_size
