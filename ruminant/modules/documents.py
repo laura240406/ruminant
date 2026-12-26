@@ -6,6 +6,8 @@ from ..thirdparty import lzw, png
 import re
 import math
 import base64
+import sys
+from typing import TYPE_CHECKING
 
 
 class ReparsePoint(Exception):
@@ -774,5 +776,241 @@ class RegistryHiveFile(module.RuminantModule):
                     self.buf.skip(to_skip)
 
             meta["bins"].append(hbin)
+
+        return meta
+
+
+@module.register
+class AffinityModuleModule(module.RuminantModule):
+    desc = "Affinity files."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(4) == b"\x00\xffKA"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "affinity"
+
+        if TYPE_CHECKING:
+            has_zstd = True
+            import pyzstd as zstd
+        else:
+            # try to import zstd library as python doesn't ship it for versions < 3.14
+            has_zstd = True
+            try:
+                import pyzstd as zstd
+            except ImportError:
+                try:
+                    if sys.version_info >= (3, 14):
+                        from compression import zstd
+                    else:
+                        from backports import zstd
+                except ImportError:
+                    has_zstd = False
+
+        self.buf.skip(4)
+        meta["header"] = {}
+        meta["header"]["version"] = self.buf.ru16l()
+        meta["header"]["flags"] = utils.unpack_flags(
+            self.buf.ru8(), ((0, "external-header-present"), (1, "archive-reference-info-present"))
+        )
+        meta["header"]["archive-flag"] = self.buf.ru8()
+        meta["header"]["id"] = self.buf.rs(4)[::-1]
+
+        assert self.buf.rs(4) == "#Inf"
+        meta["archive-info"] = {}
+        meta["archive-info"]["fat-offset"] = self.buf.ru64l()
+        meta["archive-info"]["extra-sections-offset"] = self.buf.ru64l()
+        meta["archive-info"]["total-bytes"] = self.buf.ru64l()
+        meta["archive-info"]["dead-bytes"] = self.buf.ru64l()
+        meta["archive-info"]["save-timestamp"] = utils.unix_to_date(self.buf.ru64l())
+        meta["archive-info"]["save-counter"] = self.buf.ru32l()
+        meta["archive-info"]["next-free-file-id"] = self.buf.ru32l()
+
+        if meta["header"]["version"] >= 8:
+            meta["protection-block"] = {}
+            meta["protection-block"]["magic"] = self.buf.rs(4)
+            meta["protection-block"]["write-counter"] = self.buf.ru32l()
+
+        if "external-header-present" in meta["header"]["flags"]["names"]:
+            meta["external-header"] = {}
+            meta["external-header"]["linked-save-timestamp"] = self.buf.ru64l()
+            meta["external-header"]["linked-save-counter"] = self.buf.ru32l()
+            meta["external-header"]["link"] = self.buf.rs(self.buf.ru16l())
+
+        if "archive-reference-info-present" in meta["header"]["flags"]["names"]:
+            meta["archive-reference-info"] = self.buf.rs(self.buf.ru16l())
+
+        self.buf.seek(meta["archive-info"]["fat-offset"])
+
+        meta["fats"] = []
+        while True:
+            fat = {}
+            fat["meta"] = self.buf.rs(4)
+            fat["prev"] = self.buf.ru64l()
+            fat["timestamp"] = utils.unix_to_date(self.buf.ru64l())
+            fat["file-entry-offset"] = self.buf.ru64l()
+            fat["total-bytes"] = self.buf.ru64l()
+            fat["dead-bytes"] = self.buf.ru64l()
+            fat["file-entry-count"] = self.buf.ru32l()
+            fat["trailing-meta-size"] = self.buf.ru32l()
+            fat["fat-body-size"] = self.buf.ru32l()
+            fat["link-entry-count"] = self.buf.ru16l()
+            fat["revision-tag"] = self.buf.ru8()
+
+            fat["file-entries"] = []
+            for i in range(0, fat["file-entry-count"]):
+                entry = {}
+                entry["file-id"] = self.buf.ru32l()
+                entry["action"] = utils.unraw(self.buf.ru8(), 1, {0x00: "add", 0x01: "modify", 0x02: "delete"}, True)
+
+                if entry["action"] != "delete":
+                    entry["offset"] = self.buf.ru64l()
+                    entry["uncompressed-size"] = self.buf.ru64l()
+                    entry["compressed-size"] = self.buf.ru64l()
+                    entry["crc-uncompressed"] = self.buf.ru32l()
+                    entry["compression"] = self.buf.ru8()
+
+                    if fat["meta"] in ("#FT2", "#FT3", "#FT4"):
+                        entry["build-id"] = self.buf.ru32l()
+                    if fat["meta"] in ("#FT3", "#FT4"):
+                        entry["crc-compressed"] = self.buf.ru32l()
+
+                    if entry["action"] == "add":
+                        entry["name"] = self.buf.rs(self.buf.ru16l())
+
+                if entry["action"] in ("add", "modify"):
+                    with self.buf:
+                        self.buf.seek(entry["offset"] + 4)
+                        self.buf.pasunit(entry["compressed-size"])
+
+                        if fat["meta"] in ("#FT3", "#FT4") and entry["compression"] in (2, 66):
+                            if has_zstd:
+                                fd = utils.tempfd()
+                                decompressor = zstd.ZstdDecompressor()
+                                utils.stream_generic(decompressor, self.buf, fd, self.buf.unit)
+                                fd.seek(0)
+                                entry["blob"] = chew(fd)
+                                fd.close()
+                            else:
+                                with self.buf.subunit():
+                                    entry["blob"] = chew(self.buf)
+                        elif entry["compression"] == 0:
+                            with self.buf.subunit():
+                                entry["blob"] = chew(self.buf)
+                        else:
+                            with self.buf.subunit():
+                                entry["raw-blob"] = chew(self.buf)
+
+                            entry["unknown"] = True
+
+                        self.buf.sapunit()
+
+                fat["file-entries"].append(entry)
+
+            fat["link-entries"] = []
+            for i in range(0, fat["link-entry-count"]):
+                link = {}
+                link["key-length"] = self.buf.ru16l()
+                link["target-length"] = self.buf.ru16l()
+                link["revision"] = self.buf.ru64l()
+                link["key"] = self.buf.rs(link["key-length"])
+                link["target"] = self.buf.rs(link["target-length"])
+
+                fat["link-entries"].append(link)
+
+            if fat["trailing-meta-size"] > 0:
+                fat["trailing-meta"] = self.buf.rh(fat["trailing-meta-size"])
+
+            meta["fats"].append(fat)
+
+            if fat["prev"] == 0:
+                break
+            else:
+                self.buf.seek(fat["prev"])
+
+        self.buf.seek(meta["archive-info"]["extra-sections-offset"])
+        meta["extra-sections"] = []
+        while True:
+            section = {}
+            if self.buf.pi32l() != -1:
+                break
+
+            self.buf.skip(4)
+            section["type"] = self.buf.rs(4)
+            section["param"] = self.buf.ru32l()
+            section["length"] = self.buf.ru32l()
+
+            self.buf.pasunit(section["length"])
+
+            match section["type"]:
+                case "Thmb" | "Meta":
+                    base = self.buf.tell() - 16
+                    section["thumbnails"] = []
+                    for i in range(0, section["param"]):
+                        thumb = {}
+                        thumb["offset"] = self.buf.ru64l() + base
+                        thumb["size"] = self.buf.ru32l()
+                        thumb["type"] = self.buf.ru8()
+
+                        with self.buf:
+                            self.buf.seek(thumb["offset"])
+                            self.buf.setunit(thumb["size"])
+
+                            with self.buf.subunit():
+                                thumb["blob"] = chew(self.buf)
+
+                        section["thumbnails"].append(thumb)
+                case _:
+                    with self.buf.subunit():
+                        section["blob"] = chew(self.buf)
+
+                    section["unknown"] = True
+
+            self.buf.sapunit()
+            meta["extra-sections"].append(section)
+
+        return meta
+
+
+@module.register
+class AffinityStructModule(module.RuminantModule):
+    dev = True
+    desc = "Affinity serialized structures."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(4) == b"\x00\xffKS"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "affinity-struct"
+
+        self.buf.skip(4)
+        meta["version"] = self.buf.ru16l()
+        meta["root-tag"] = self.buf.rs(4)
+        meta["root-version"] = self.buf.ru16l()
+
+        if meta["version"] >= 2:
+            meta["build-number"] = self.buf.ru32l()
+
+        meta["properties"] = []
+        should_break = False
+        while not should_break:
+            prop: dict = {}
+            is_array = self.buf.rb(1)
+            typ = self.buf.rb(7)
+
+            match typ:
+                case 0x00:
+                    prop["type"] = "end"
+                    should_break = True
+                case _:
+                    prop["type"] = f"unknown (0x{hex(typ)[2:].zfill(2)}, {is_array})"
+                    prop["unknown"] = True
+                    should_break = True
+
+            meta["properties"].append(prop)
 
         return meta
