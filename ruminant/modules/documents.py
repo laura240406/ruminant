@@ -1194,7 +1194,7 @@ class AffinityStructModule(module.RuminantModule):
                         prop["value"] = self.buf.rs(self.buf.unit)
                     self.buf.sapunit()
                 case 0x2c:
-                    prop["type"] = "propert-struct"
+                    prop["type"] = "property-struct"
                     if is_array:
                         prop["count"] = self.buf.ru32l()
                         stride = self.buf.ru16l()
@@ -1204,7 +1204,13 @@ class AffinityStructModule(module.RuminantModule):
                 case 0x2d:
                     assert not is_array
                     prop["type"] = "raw-bytes"
-                    prop["value"] = self.buf.rh(self.buf.ru32l())
+
+                    self.buf.pasunit(self.buf.ru32l())
+
+                    with self.buf.subunit():
+                        prop["value"] = chew(self.buf)
+
+                    self.buf.sapunit()
                 case 0x30:
                     prop["type"] = "property-data-stream"
                     prop["value"] = {"version": self.buf.ru16l(), "properties": self.read_properties(False)}
