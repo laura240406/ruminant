@@ -6,8 +6,6 @@ import datetime
 import tempfile
 import zlib
 import math
-import sys
-from typing import TYPE_CHECKING
 
 
 @module.register
@@ -169,33 +167,18 @@ class ZstdModule(module.RuminantModule):
         meta: dict = {}
         meta["type"] = "zstd"
 
-        if TYPE_CHECKING:
-            has_zstd = True
-            import pyzstd as zstd
-        else:
-            # try to import zstd library as python doesn't ship it for versions < 3.14
-            has_zstd = True
-            try:
-                import pyzstd as zstd
-            except ImportError:
-                try:
-                    if sys.version_info >= (3, 14):
-                        from compression import zstd
-                    else:
-                        from backports import zstd
-                except ImportError:
-                    has_zstd = False
-
         with self.buf:
             self.buf.skip(4)
             meta["header"] = {}
             meta["header"]["flags"] = {"raw": self.buf.ru8(), "names": []}
 
-            meta["header"]["flags"]["names"].append(["FCS_1", "FCS_2", "FCS_4", "FCS_8"][meta["header"]["flags"]["raw"] >> 6])
-            if meta["header"]["flags"]["raw"] & (1 << 5):
+            fcs_idx = (meta["header"]["flags"]["raw"] >> 6) & 0x03
+            single_segment = bool(meta["header"]["flags"]["raw"] & (1 << 5))
+            if single_segment:
                 meta["header"]["flags"]["names"].append("SINGLE_SEGMENT")
-                if "FCS_1" in meta["header"]["flags"]["names"]:
-                    meta["header"]["flags"]["names"].remove("FCS_1")
+                meta["header"]["flags"]["names"].append(["FCS_1", "FCS_2", "FCS_4", "FCS_8"][fcs_idx])
+            elif fcs_idx:
+                meta["header"]["flags"]["names"].append([None, "FCS_2", "FCS_4", "FCS_8"][fcs_idx])
             if meta["header"]["flags"]["raw"] & (1 << 2):
                 meta["header"]["flags"]["names"].append("CONTENT_CHECKSUM")
             if meta["header"]["flags"]["raw"] & 0x03:
@@ -206,7 +189,7 @@ class ZstdModule(module.RuminantModule):
             if "SINGLE_SEGMENT" not in meta["header"]["flags"]["names"]:
                 temp = self.buf.ru8()
                 exponent = temp >> 3
-                mantissa = temp & 0x03
+                mantissa = temp & 0x07
                 meta["header"]["window-size"] = math.ceil(((1 << (exponent + 10)) / 8) * mantissa + (1 << (exponent + 10)))
 
             if "DID_1" in meta["header"]["flags"]["names"]:
@@ -219,7 +202,7 @@ class ZstdModule(module.RuminantModule):
             if "FCS_1" in meta["header"]["flags"]["names"]:
                 meta["header"]["frame-content-size"] = self.buf.ru8()
             elif "FCS_2" in meta["header"]["flags"]["names"]:
-                meta["header"]["frame-content-size"] = self.buf.ru16l()
+                meta["header"]["frame-content-size"] = self.buf.ru16l() + 256
             elif "FCS_4" in meta["header"]["flags"]["names"]:
                 meta["header"]["frame-content-size"] = self.buf.ru32l()
             elif "FCS_8" in meta["header"]["flags"]["names"]:
@@ -236,8 +219,10 @@ class ZstdModule(module.RuminantModule):
 
             if typ == 0 or typ == 2:
                 self.buf.skip(length)
-            else:
+            elif typ == 1:
                 self.buf.skip(1)
+            else:
+                raise ValueError("reserved block type 3")
 
             if last:
                 break
@@ -246,19 +231,16 @@ class ZstdModule(module.RuminantModule):
             self.buf.skip(4)
 
         # now actually try do decompress it
-        # otherwise, we just skipped the content and move on
-        if has_zstd:
-            offset = self.buf.tell()
+        offset = self.buf.tell()
 
-            with self.buf:
-                self.buf.seek(0)
+        with self.buf:
+            self.buf.seek(0)
 
-                decompressor = zstd.ZstdDecompressor()
-                fd = utils.tempfd()
-                utils.stream_generic(decompressor, self.buf, fd, offset)
+            fd = utils.tempfd()
+            utils.stream_zstd(self.buf, fd, offset)
 
-                fd.seek(0)
-                meta["data"] = chew(fd)
+            fd.seek(0)
+            meta["data"] = chew(fd)
 
         return meta
 

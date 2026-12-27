@@ -61,6 +61,8 @@ class Buf(object):
         self._backup: list[ruminant_types.BufBackup] = []
         self._bits: int = 0
 
+        self._buf_magic = True
+
     @classmethod
     def of(cls, source: Any) -> Self:
         if isinstance(source, cls):

@@ -8,6 +8,19 @@ from .constants import (
     PGP_S2K_TYPES,
     CXX_OPERATORS,
     CTR_FIRM_MODULI,
+    ZSTD_LL_DIST,
+    ZSTD_ML_DIST,
+    ZSTD_OF_DIST,
+    ZSTD_LL_BASE,
+    ZSTD_LL_BITS,
+    ZSTD_ML_BASE,
+    ZSTD_ML_BITS,
+    XXH_PRIME1,
+    XXH_PRIME2,
+    XXH_PRIME3,
+    XXH_PRIME4,
+    XXH_PRIME5,
+    XXH_MASK,
 )
 from .buf import Buf, _decode, UnitException
 from .modules import chew
@@ -26,7 +39,8 @@ import tempfile
 import re
 import lzma
 import hashlib
-from typing import Any, cast, BinaryIO
+import sys
+from typing import Any, cast, BinaryIO, TYPE_CHECKING
 
 
 # inner part of xml_to_dict
@@ -2188,3 +2202,634 @@ def b58encode(b: bytes) -> str:
 
 def b58check_encode(payload: bytes) -> str:
     return b58encode(payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4])
+
+
+def zstd_xxh64(data):
+    def rotl(val, bits):
+        return ((val << bits) | (val >> (64 - bits))) & XXH_MASK
+
+    def xround(acc, val):
+        return (rotl((acc + val * XXH_PRIME2) & XXH_MASK, 31) * XXH_PRIME1) & XXH_MASK
+
+    length = len(data)
+    pos = 0
+    if length >= 32:
+        lanes = [(XXH_PRIME1 + XXH_PRIME2) & XXH_MASK, XXH_PRIME2, 0, (-XXH_PRIME1) & XXH_MASK]
+        while pos <= length - 32:
+            words = struct.unpack_from("<4Q", data, pos)
+            pos += 32
+            lanes = [xround(lanes[i], words[i]) for i in range(4)]
+
+        hash64 = (rotl(lanes[0], 1) + rotl(lanes[1], 7) + rotl(lanes[2], 12) + rotl(lanes[3], 18)) & XXH_MASK
+        for lane in lanes:
+            hash64 = ((hash64 ^ xround(0, lane)) * XXH_PRIME1 + XXH_PRIME4) & XXH_MASK
+    else:
+        hash64 = XXH_PRIME5
+
+    hash64 = (hash64 + length) & XXH_MASK
+
+    while pos + 8 <= length:
+        word = struct.unpack_from("<Q", data, pos)[0]
+        hash64 = (rotl(hash64 ^ xround(0, word), 27) * XXH_PRIME1 + XXH_PRIME4) & XXH_MASK
+        pos += 8
+
+    if pos + 4 <= length:
+        word = struct.unpack_from("<I", data, pos)[0]
+        hash64 = (rotl(hash64 ^ (word * XXH_PRIME1 & XXH_MASK), 23) * XXH_PRIME2 + XXH_PRIME3) & XXH_MASK
+        pos += 4
+
+    while pos < length:
+        hash64 = (rotl(hash64 ^ (data[pos] * XXH_PRIME5 & XXH_MASK), 11) * XXH_PRIME1) & XXH_MASK
+        pos += 1
+
+    hash64 = ((hash64 ^ (hash64 >> 33)) * XXH_PRIME2) & XXH_MASK
+    hash64 = ((hash64 ^ (hash64 >> 29)) * XXH_PRIME3) & XXH_MASK
+    return (hash64 ^ (hash64 >> 32)) & 0xffffffff
+
+
+def zstd_rev_init(data, start, end):
+    if end <= start or not data[end - 1]:
+        raise ValueError("Invalid reverse bitstream")
+
+    sentinel = data[end - 1].bit_length() - 1
+    return [end - 1, data[end - 1] & ((1 << sentinel) - 1), sentinel]
+
+
+def zstd_rev_read(data, start, state, count):
+    pos, container, bits = state
+    while bits < count and pos > start:
+        pos -= 1
+        container = (container << 8) | data[pos]
+        bits += 8
+
+    if bits < count:
+        raise ValueError("Reverse bitstream underrun")
+
+    bits -= count
+    value = (container >> bits) & ((1 << count) - 1)
+    container &= (1 << bits) - 1
+    state[0] = pos
+    state[1] = container
+    state[2] = bits
+    return value
+
+
+def zstd_rev_remaining(start, state):
+    return (state[0] - start) * 8 + state[2]
+
+
+def zstd_build_fse_table(dist, accuracy_log):
+    size = 1 << accuracy_log
+    mask = size - 1
+    step = (size >> 1) + (size >> 3) + 3
+    symbols = [0] * size
+    high = size - 1
+    next_state = [0] * len(dist)
+    pos = 0
+    for sym, prob in enumerate(dist):
+        if prob == -1:
+            symbols[high] = sym
+            high -= 1
+            next_state[sym] = 1
+        elif prob > 0:
+            next_state[sym] = prob
+    for sym, prob in enumerate(dist):
+        for _ in range(max(prob, 0)):
+            symbols[pos] = sym
+            pos = (pos + step) & mask
+            while pos > high:
+                pos = (pos + step) & mask
+
+    if pos:
+        raise ValueError("Invalid FSE table")
+
+    num_bits = [0] * size
+    base = [0] * size
+    for idx, sym in enumerate(symbols):
+        val = next_state[sym]
+        next_state[sym] = val + 1
+        nb = accuracy_log - (val.bit_length() - 1)
+        num_bits[idx] = nb
+        base[idx] = (val << nb) - size
+
+    return accuracy_log, symbols, num_bits, base
+
+
+def zstd_read_fse_table(data, start, end, max_log):
+    pos = start
+    container = 0
+    bits = 0
+
+    def peek(count):
+        nonlocal pos, container, bits
+        while bits < count and pos < end:
+            container |= data[pos] << bits
+            pos += 1
+            bits += 8
+
+        return container & ((1 << count) - 1)
+
+    def read(count):
+        nonlocal container, bits
+        value = peek(count)
+        container >>= count
+        bits -= count
+
+        return value
+
+    accuracy_log = read(4) + 5
+    if accuracy_log > max_log:
+        raise ValueError("FSE accuracy log too large")
+
+    remaining = (1 << accuracy_log) + 1
+    threshold = 1 << accuracy_log
+    num_bits = accuracy_log + 1
+    dist = []
+    prev_zero = False
+    while remaining > 1:
+        if prev_zero:
+            while True:
+                repeat = read(2)
+                dist.extend([0] * repeat)
+                if repeat != 3:
+                    break
+
+            prev_zero = False
+
+        limit = (2 * threshold - 1) - remaining
+
+        if peek(num_bits - 1) < limit:
+            value = read(num_bits - 1)
+        else:
+            value = read(num_bits)
+            if value >= threshold:
+                value -= limit
+
+        prob = value - 1
+        remaining -= 1 if prob == -1 else prob
+        if remaining < 1:
+            raise ValueError("Invalid FSE distribution")
+
+        dist.append(prob)
+        prev_zero = prob == 0
+        while remaining < threshold:
+            num_bits -= 1
+            threshold >>= 1
+
+    consumed = ((pos - start) * 8 - bits + 7) // 8
+
+    if remaining != 1 or start + consumed > end:
+        raise ValueError("Invalid FSE distribution")
+
+    return zstd_build_fse_table(dist, accuracy_log), consumed
+
+
+ZSTD_PREDEF_LL = zstd_build_fse_table(ZSTD_LL_DIST, 6)
+ZSTD_PREDEF_ML = zstd_build_fse_table(ZSTD_ML_DIST, 6)
+ZSTD_PREDEF_OF = zstd_build_fse_table(ZSTD_OF_DIST, 5)
+
+
+def zstd_build_huffman_table(weights):
+    total = sum(1 << (weight - 1) for weight in weights if weight > 0)
+    max_bits = total.bit_length()
+    leftover = (1 << max_bits) - total
+    if not total or max_bits > 11 or not leftover or leftover & (leftover - 1):
+        raise ValueError("Invalid Huffman tree")
+
+    full_weights = list(weights) + [leftover.bit_length()]
+    rank_count = [0] * (max_bits + 2)
+    rank_start = [0] * (max_bits + 2)
+    cursor = 0
+    size = 1 << max_bits
+
+    for weight in full_weights:
+        rank_count[weight] += 1
+
+    for weight in range(1, max_bits + 1):
+        rank_start[weight] = cursor
+        cursor += rank_count[weight] << (weight - 1)
+
+    if len(full_weights) > 256 or cursor != size:
+        raise ValueError("Invalid Huffman tree")
+
+    symbols = [0] * size
+    num_bits = [0] * size
+    for sym, weight in enumerate(full_weights):
+        if weight:
+            span = 1 << (weight - 1)
+            idx = rank_start[weight]
+            rank_start[weight] = idx + span
+            symbols[idx : idx + span] = [sym] * span
+            num_bits[idx : idx + span] = [max_bits + 1 - weight] * span
+
+    return max_bits, symbols, num_bits
+
+
+def zstd_read_huffman_table(data, start, end):
+    if start >= end:
+        raise ValueError("Truncated Huffman header")
+
+    header = data[start]
+    pos = start + 1
+    if header >= 128:
+        num_weights = header - 127
+        num_bytes = (num_weights + 1) // 2
+        if pos + num_bytes > end:
+            raise ValueError("Truncated Huffman weights")
+
+        weights = [(data[pos + (i >> 1)] >> (0 if i & 1 else 4)) & 0x0f for i in range(num_weights)]
+        return zstd_build_huffman_table(weights), 1 + num_bytes
+
+    fse_end = pos + header
+    if fse_end > end:
+        raise ValueError("Truncated Huffman FSE weights")
+
+    (acc_log, symbols, num_bits, base), used = zstd_read_fse_table(data, pos, fse_end, 6)
+    bit_start = pos + used
+    state = zstd_rev_init(data, bit_start, fse_end)
+    state1 = zstd_rev_read(data, bit_start, state, acc_log)
+    state2 = zstd_rev_read(data, bit_start, state, acc_log)
+
+    weights = []
+    while True:
+        weights.append(symbols[state1])
+
+        if zstd_rev_remaining(bit_start, state) < num_bits[state1]:
+            weights.append(symbols[state2])
+            break
+
+        state1 = base[state1] + zstd_rev_read(data, bit_start, state, num_bits[state1])
+        weights.append(symbols[state2])
+
+        if zstd_rev_remaining(bit_start, state) < num_bits[state2]:
+            weights.append(symbols[state1])
+            break
+
+        state2 = base[state2] + zstd_rev_read(data, bit_start, state, num_bits[state2])
+
+    return zstd_build_huffman_table(weights), 1 + header
+
+
+def zstd_decode_huffman_stream(table, data, start, end, out_size):
+    max_bits, symbols, num_bits = table
+    pos, container, bits = zstd_rev_init(data, start, end)
+    mask = (1 << max_bits) - 1
+    out = bytearray(out_size)
+
+    for i in range(out_size):
+        while bits < max_bits and pos > start:
+            pos -= 1
+            container = (container << 8) | data[pos]
+            bits += 8
+
+        if bits >= max_bits:
+            idx = (container >> (bits - max_bits)) & mask
+        else:
+            idx = (container << (max_bits - bits)) & mask
+
+        out[i] = symbols[idx]
+        bits -= num_bits[idx]
+        if bits < 0:
+            raise ValueError("Huffman stream underrun")
+
+        container &= (1 << bits) - 1
+
+    if pos != start or bits:
+        raise ValueError("Huffman stream trailing bits")
+
+    return bytes(out)
+
+
+def zstd_decode_literals(data, pos, end, prev_huff):
+    if pos >= end:
+        raise ValueError("Truncated literals header")
+
+    first = data[pos]
+    lit_type = first & 3
+    size_fmt = (first >> 2) & 3
+    if lit_type < 2:
+        if size_fmt in (0, 2):
+            regen_size = first >> 3
+            pos += 1
+        elif size_fmt == 1:
+            regen_size = ((first | data[pos + 1] << 8) >> 4) & 0xfff
+            pos += 2
+        else:
+            regen_size = ((first | data[pos + 1] << 8 | data[pos + 2] << 16) >> 4) & 0xfffff
+            pos += 3
+        if lit_type == 0:
+            if pos + regen_size > end:
+                raise ValueError("Raw literals overflow")
+            return bytes(data[pos : pos + regen_size]), pos + regen_size, prev_huff
+        if pos >= end:
+            raise ValueError("Truncated RLE literal")
+        return bytes([data[pos]]) * regen_size, pos + 1, prev_huff
+
+    if size_fmt < 2:
+        val = first | data[pos + 1] << 8 | data[pos + 2] << 16
+        pos += 3
+        num_streams = 1 if size_fmt == 0 else 4
+        regen_size = (val >> 4) & 0x3ff
+        comp_size = (val >> 14) & 0x3ff
+    elif size_fmt == 2:
+        val = struct.unpack_from("<I", data, pos)[0]
+        pos += 4
+        num_streams = 4
+        regen_size = (val >> 4) & 0x3fff
+        comp_size = (val >> 18) & 0x3fff
+    else:
+        val = struct.unpack_from("<I", data, pos)[0] | data[pos + 4] << 32
+        pos += 5
+        num_streams = 4
+        regen_size = (val >> 4) & 0x3ffff
+        comp_size = (val >> 22) & 0x3ffff
+
+    sec_end = pos + comp_size
+
+    if sec_end > end:
+        raise ValueError("Compressed literals overflow")
+
+    if lit_type == 2:
+        huff_table, used = zstd_read_huffman_table(data, pos, sec_end)
+        pos += used
+    elif prev_huff is None:
+        raise ValueError("Missing previous Huffman table")
+    else:
+        huff_table = prev_huff
+
+    if num_streams == 1:
+        return zstd_decode_huffman_stream(huff_table, data, pos, sec_end, regen_size), sec_end, huff_table
+
+    if pos + 6 > sec_end:
+        raise ValueError("Truncated Huffman jump table")
+
+    s1, s2, s3 = struct.unpack_from("<3H", data, pos)
+    pos += 6
+    e1 = pos + s1
+    e2 = e1 + s2
+    e3 = e2 + s3
+    chunk = (regen_size + 3) // 4
+
+    if e3 > sec_end:
+        raise ValueError("Invalid Huffman stream sizes")
+
+    literals = (
+        zstd_decode_huffman_stream(huff_table, data, pos, e1, chunk)
+        + zstd_decode_huffman_stream(huff_table, data, e1, e2, chunk)
+        + zstd_decode_huffman_stream(huff_table, data, e2, e3, chunk)
+        + zstd_decode_huffman_stream(huff_table, data, e3, sec_end, regen_size - 3 * chunk)
+    )
+
+    return literals, sec_end, huff_table
+
+
+def zstd_select_fse(mode, data, pos, end, max_log, predefined, previous):
+    if mode == 0:
+        return predefined, pos
+    if mode == 1:
+        return (0, [data[pos]], [0], [0]), pos + 1
+    if mode == 2:
+        table, used = zstd_read_fse_table(data, pos, end, max_log)
+        return table, pos + used
+    if previous is None:
+        raise ValueError("Missing previous FSE table")
+    return previous, pos
+
+
+class ZstdDecompressor:
+    def _decode_block(self, data):
+        end = len(data)
+        literals, pos, self._huff = zstd_decode_literals(data, 0, end, self._huff)
+        first = data[pos]
+        pos += 1
+
+        if first == 0:
+            return literals
+
+        if first < 128:
+            num_seq = first
+        elif first < 255:
+            num_seq = ((first - 128) << 8) + data[pos]
+            pos += 1
+        else:
+            num_seq = data[pos] + (data[pos + 1] << 8) + 0x7f00
+            pos += 2
+
+        if pos >= end or data[pos] & 3:
+            raise ValueError("Invalid sequence modes")
+
+        modes = data[pos]
+        pos += 1
+        self._ll, pos = zstd_select_fse((modes >> 6) & 3, data, pos, end, 9, ZSTD_PREDEF_LL, self._ll)
+        self._of, pos = zstd_select_fse((modes >> 4) & 3, data, pos, end, 8, ZSTD_PREDEF_OF, self._of)
+        self._ml, pos = zstd_select_fse((modes >> 2) & 3, data, pos, end, 9, ZSTD_PREDEF_ML, self._ml)
+        ll_log, ll_syms, ll_nb, ll_base = self._ll
+        of_log, of_syms, of_nb, of_base = self._of
+        ml_log, ml_syms, ml_nb, ml_base = self._ml
+        rstate = zstd_rev_init(data, pos, end)
+        ll_state = zstd_rev_read(data, pos, rstate, ll_log)
+        of_state = zstd_rev_read(data, pos, rstate, of_log)
+        ml_state = zstd_rev_read(data, pos, rstate, ml_log)
+        rep = self._rep
+        lit_pos = 0
+        lit_len = len(literals)
+        out = bytearray()
+        history = self._window
+
+        for seq_idx in range(num_seq):
+            ll_sym = ll_syms[ll_state]
+            of_sym = of_syms[of_state]
+            ml_sym = ml_syms[ml_state]
+            offset_val = (1 << of_sym) + zstd_rev_read(data, pos, rstate, of_sym)
+            match_len = ZSTD_ML_BASE[ml_sym] + zstd_rev_read(data, pos, rstate, ZSTD_ML_BITS[ml_sym])
+            lit_count = ZSTD_LL_BASE[ll_sym] + zstd_rev_read(data, pos, rstate, ZSTD_LL_BITS[ll_sym])
+
+            if seq_idx != num_seq - 1:
+                ll_state = ll_base[ll_state] + zstd_rev_read(data, pos, rstate, ll_nb[ll_state])
+                ml_state = ml_base[ml_state] + zstd_rev_read(data, pos, rstate, ml_nb[ml_state])
+                of_state = of_base[of_state] + zstd_rev_read(data, pos, rstate, of_nb[of_state])
+
+            if offset_val > 3:
+                offset = offset_val - 3
+                rep[2] = rep[1]
+                rep[1] = rep[0]
+                rep[0] = offset
+            else:
+                idx = offset_val - 1 + (lit_count == 0)
+                if idx == 0:
+                    offset = rep[0]
+                elif idx == 1:
+                    offset = rep[1]
+                    rep[1] = rep[0]
+                    rep[0] = offset
+                elif idx == 2:
+                    offset = rep[2]
+                    rep[2] = rep[1]
+                    rep[1] = rep[0]
+                    rep[0] = offset
+                else:
+                    offset = rep[0] - 1
+                    rep[2] = rep[1]
+                    rep[1] = rep[0]
+                    rep[0] = offset
+
+            if lit_pos + lit_count > lit_len:
+                raise ValueError("Literals length overflow")
+
+            out.extend(literals[lit_pos : lit_pos + lit_count])
+            lit_pos += lit_count
+
+            if offset <= 0 or offset > len(history) + len(out):
+                raise ValueError("Invalid match offset")
+
+            if offset <= len(out):
+                match_pos = len(out) - offset
+                if offset >= match_len:
+                    out.extend(out[match_pos : match_pos + match_len])
+                else:
+                    pattern = out[match_pos:]
+                    out.extend(pattern * (match_len // offset) + pattern[: match_len % offset])
+            else:
+                hist_off = offset - len(out)
+                take = min(match_len, hist_off)
+                out.extend(history[len(history) - hist_off : len(history) - hist_off + take])
+                rem = match_len - take
+                read_pos = 0
+                while rem > 0:
+                    copy_len = min(rem, len(out) - read_pos)
+                    out.extend(out[read_pos : read_pos + copy_len])
+                    read_pos += copy_len
+                    rem -= copy_len
+
+        if zstd_rev_remaining(pos, rstate):
+            raise ValueError("Trailing sequence bits")
+
+        out.extend(literals[lit_pos:])
+        return bytes(out)
+
+    def decompress_frame(self, buf):
+        while True:
+            magic = buf.ru32l()
+            if (magic & 0xfffffff0) != 0x184d2a50:
+                break
+
+            buf.skip(buf.ru32l())
+
+        if magic != 0xfd2fb528:
+            raise ValueError("Invalid zstd magic")
+
+        fhd = buf.ru8()
+        if fhd & 0x18:
+            raise ValueError("Reserved frame header bit set")
+
+        fcs_flag = (fhd >> 6) & 3
+        single_seg = (fhd >> 5) & 1
+        has_checksum = bool((fhd >> 2) & 1)
+        did_flag = fhd & 3
+        did_size = (0, 1, 2, 4)[did_flag]
+        fcs_size = (single_seg, 2, 4, 8)[fcs_flag]
+        window_size = 0
+        if not single_seg:
+            win_desc = buf.ru8()
+            win_base = 1 << (10 + (win_desc >> 3))
+            window_size = win_base + (win_base >> 3) * (win_desc & 7)
+
+        buf.skip(did_size)
+
+        content_size = None
+        if fcs_size == 1:
+            content_size = buf.ru8()
+        elif fcs_size == 2:
+            content_size = buf.ru16l() + 256
+        elif fcs_size == 4:
+            content_size = buf.ru32l()
+        elif fcs_size == 8:
+            content_size = buf.ru64l()
+        if single_seg:
+            window_size = content_size
+
+        self._window = bytearray()
+        self._rep = [1, 4, 8]
+        self._huff = None
+        self._ll = None
+        self._of = None
+        self._ml = None
+        output = bytearray()
+        last_block = 0
+        while not last_block:
+            header = buf.ru24l()
+            last_block = header & 1
+            block_type = (header >> 1) & 3
+            block_size = header >> 3
+
+            if block_type == 3:
+                raise ValueError("Reserved block type")
+
+            if block_type == 0:
+                block = buf.read(block_size)
+            elif block_type == 1:
+                block = buf.read(1) * block_size
+            else:
+                block = self._decode_block(buf.read(block_size))
+
+            if len(block) > 131072:
+                raise ValueError("Block exceeds max size")
+
+            output.extend(block)
+            self._window.extend(block)
+            if window_size > 0 and len(self._window) > window_size:
+                del self._window[: len(self._window) - window_size]
+
+        if has_checksum:
+            expected = buf.ru32l()
+            if zstd_xxh64(output) != expected:
+                raise ValueError("Content checksum mismatch")
+
+        if content_size is not None and len(output) != content_size:
+            raise ValueError("Content size mismatch")
+
+        return bytes(output)
+
+
+if TYPE_CHECKING:
+    has_zstd = True
+    import pyzstd as zstd
+else:
+    # try to import zstd library as python doesn't ship it for versions < 3.14
+    has_zstd = True
+    try:
+        import pyzstd as zstd
+    except ImportError:
+        try:
+            if sys.version_info >= (3, 14):
+                from compression import zstd
+            else:
+                from backports import zstd
+        except ImportError:
+            has_zstd = False
+
+has_zstd = has_zstd and not native_mode
+
+
+# stream zstd compressed data from src to dst
+def stream_zstd(src, dst, compressed_size, chunk_size=1 << 24):
+    if has_zstd:
+        remaining = compressed_size
+        decompressor = zstd.ZstdDecompressor()
+
+        while remaining > 0:
+            chunk = src.read(min(chunk_size, remaining))
+            if len(chunk) == 0:
+                break
+
+            dst.write(decompressor.decompress(chunk))
+            remaining -= len(chunk)
+
+        src.seek(-len(decompressor.unused_data), 1)
+    else:
+        src = Buf(src)
+        src.setunit(compressed_size)
+
+        decompressor = ZstdDecompressor()
+        while src.hasunit():
+            dst.write(decompressor.decompress_frame(src))

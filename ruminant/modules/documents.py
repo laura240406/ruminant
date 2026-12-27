@@ -6,8 +6,6 @@ from ..thirdparty import lzw, png
 import re
 import math
 import base64
-import sys
-from typing import TYPE_CHECKING
 
 
 class ReparsePoint(Exception):
@@ -858,23 +856,6 @@ class AffinityModuleModule(module.RuminantModule):
         meta: dict = {}
         meta["type"] = "affinity"
 
-        if TYPE_CHECKING:
-            has_zstd = True
-            import pyzstd as zstd
-        else:
-            # try to import zstd library as python doesn't ship it for versions < 3.14
-            has_zstd = True
-            try:
-                import pyzstd as zstd
-            except ImportError:
-                try:
-                    if sys.version_info >= (3, 14):
-                        from compression import zstd
-                    else:
-                        from backports import zstd
-                except ImportError:
-                    has_zstd = False
-
         self.buf.skip(4)
         meta["header"] = {}
         meta["header"]["version"] = self.buf.ru16l()
@@ -974,7 +955,7 @@ class AffinityModuleModule(module.RuminantModule):
                             striping = (entry["compression"] & 0x20) >> 4
                             prediction = entry["compression"] >> 6
 
-                            if striping or (not has_zstd and mode == 2):
+                            if striping:
                                 with self.buf.subunit():
                                     entry["raw-blob"] = chew(self.buf, blob_mode=True)
 
@@ -987,9 +968,7 @@ class AffinityModuleModule(module.RuminantModule):
                                     case 1:
                                         utils.stream_zlib(self.buf, fd, self.buf.unit)
                                     case 2:
-                                        assert has_zstd
-                                        decompressor = zstd.ZstdDecompressor()
-                                        utils.stream_generic(decompressor, self.buf, fd, self.buf.unit)
+                                        utils.stream_zstd(self.buf, fd, self.buf.unit)
 
                                 length = fd.tell()
                                 fd.seek(0)
