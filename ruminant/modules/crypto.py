@@ -1554,13 +1554,30 @@ class BitcoinBlockModule(module.RuminantModule):
             elif is_input and len(ops) == 2 and len(ops[1]) in (68, 132) and ops[0][:3] == "<30":
                 script["type"] = "p2pkh-sig"
                 script["parsed"] = {}
-                script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
-                script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
+                script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
+                script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
+
+                public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
+                if self.mode in ("btc", "bsv"):
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x00" + public_key_hash)
+                elif self.mode == "ltc":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x30" + public_key_hash)
+                elif self.mode == "bch":
+                    script["parsed"]["address"] = crypto.cashaddr_encode(public_key_hash, 0, "bitcoincash")
+                elif self.mode == "doge":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x1e" + public_key_hash)
+                elif self.mode == "name":
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x34" + public_key_hash)
+                elif self.mode in ("btcrt", "btctest"):
+                    script["parsed"]["address"] = utils.b58check_encode(b"\x6f" + public_key_hash)
             elif is_input and self.mode == "bch" and len(ops) == 2 and len(ops[1]) in (68, 132) and len(ops[0]) == 132:
                 script["type"] = "p2pkh-sig"
                 script["parsed"] = {}
-                script["parsed"]["public-key"] = ops[0][1:-1]
-                script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
+                script["parsed"]["signature"] = ops[0][1:-1]
+                script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
+
+                public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
+                script["parsed"]["address"] = crypto.cashaddr_encode(public_key_hash, 0, "bitcoincash")
             elif is_input and len(ops) == 1 and ops[0].startswith("<30") and len(ops[0]) in (140, 141, 142, 143, 144, 145, 146):
                 script["type"] = "p2pk-sig"
                 script["parsed"] = {}
@@ -1719,8 +1736,21 @@ class BitcoinBlockModule(module.RuminantModule):
                 if len(segwit_stack) == 2 and segwit_stack[0].startswith("30") and len(segwit_stack[1]) == 66:
                     script["type"] = "p2wpkh-sig"
                     script["parsed"] = {}
-                    script["parsed"]["public-key"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
-                    script["parsed"]["signature"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
+                    script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
+                    script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
+
+                    public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(segwit_stack[1])).digest())
+                    if self.mode == "btc":
+                        script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, public_key_hash, 1)
+                    elif self.mode == "ltc":
+                        script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, public_key_hash, 1)
+                    elif self.mode == "nc":
+                        script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, public_key_hash, 1)
+                    elif self.mode == "btcrt":
+                        script["parsed"]["address"] = crypto.encode_segwit_address("bcrt", 0, public_key_hash, 1)
+                    elif self.mode == "btctest":
+                        script["parsed"]["address"] = crypto.encode_segwit_address("t", 0, public_key_hash, 1)
+
                 elif (len(segwit_stack) == 1 and len(segwit_stack[0]) in (128, 130)) or (
                     len(segwit_stack) == 2 and segwit_stack[1][:2] == "50" and len(segwit_stack[0]) in (128, 130)
                 ):
@@ -1780,11 +1810,23 @@ class BitcoinBlockModule(module.RuminantModule):
             elif len(ops) >= 1 and ops[0] == "OP_RETURN" or len(ops) >= 2 and ops[:2] == ["OP_0", "OP_RETURN"]:
                 script["type"] = "op-return"
             elif not is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014" and len(segwit_stack) == 2:
-                script["type"] = "p2sh-p2wpkh"
+                script["type"] = "p2sh-p2wpkh-sig"
                 script["parsed"] = {}
                 script["parsed"]["public-key-hash"] = ops[0][5:-1]
                 script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
                 script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
+
+                public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
+                if self.mode == "btc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, public_key_hash, 1)
+                elif self.mode == "ltc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, public_key_hash, 1)
+                elif self.mode == "nc":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, public_key_hash, 1)
+                elif self.mode == "btcrt":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("bcrt", 0, public_key_hash, 1)
+                elif self.mode == "btctest":
+                    script["parsed"]["address"] = crypto.encode_segwit_address("t", 0, public_key_hash, 1)
             elif is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014":
                 script["type"] = "p2sh-p2wpkh"
                 script["parsed"] = {}

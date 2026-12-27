@@ -904,6 +904,11 @@ def chacha20_poly1305():
     )
 
 
+@test("Cryptography", "RIPEMD-160")
+def ripemd160():
+    assert_eq(crypto.ripemd160(b"message digest").hex(), "5d0689ef49d2fae572b881b123a85ffa21595f36")
+
+
 @test("Cryptography", "Argon2i")
 def argon2i():
     assert_eq(

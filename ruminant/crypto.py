@@ -2,6 +2,7 @@ import os
 import hashlib
 import math
 import hmac
+from . import constants
 from typing import Any, Callable, TYPE_CHECKING, cast
 
 native_mode = "RUMINANT_NATIVE_MODE" in os.environ
@@ -970,3 +971,72 @@ def aes_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True
         assert output_text[-1 - i] == padding
 
     return output_text[:-padding]
+
+
+def ripemd160_rotl(value: int, bits: int) -> int:
+    return ((value << bits) | (value >> (32 - bits))) & 0xffffffff
+
+
+def ripemd160_mix(round_idx: int, x: int, y: int, z: int) -> int:
+    if round_idx == 0:
+        return x ^ y ^ z
+    if round_idx == 1:
+        return (x & y) | (~x & z)
+    if round_idx == 2:
+        return (x | ~y) ^ z
+    if round_idx == 3:
+        return (x & z) | (y & ~z)
+    return x ^ (y | ~z)
+
+
+def ripemd160(data: bytes) -> bytes:
+    state = (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
+    padded = data + b"\x80" + b"\x00" * ((55 - len(data)) % 64) + (len(data) * 8).to_bytes(8, "little")
+
+    for offset in range(0, len(padded), 64):
+        block = padded[offset : offset + 64]
+        words = [int.from_bytes(block[i : i + 4], "little") for i in range(0, 64, 4)]
+        la, lb, lc, ld, le = state
+        ra, rb, rc, rd, re = state
+
+        for step in range(80):
+            round_idx = step // 16
+            lt = (
+                ripemd160_rotl(
+                    (
+                        la
+                        + ripemd160_mix(round_idx, lb, lc, ld)
+                        + words[constants.RIPEMD160_LEFT_IDX[step]]
+                        + constants.RIPEMD160_LEFT_K[round_idx]
+                    )
+                    & 0xffffffff,
+                    constants.RIPEMD160_LEFT_SHIFT[step],
+                )
+                + le
+            ) & 0xffffffff
+            la, lb, lc, ld, le = le, lt, lb, ripemd160_rotl(lc, 10), ld
+
+            rt = (
+                ripemd160_rotl(
+                    (
+                        ra
+                        + ripemd160_mix(4 - round_idx, rb, rc, rd)
+                        + words[constants.RIPEMD160_RIGHT_IDX[step]]
+                        + constants.RIPEMD160_RIGHT_K[round_idx]
+                    )
+                    & 0xffffffff,
+                    constants.RIPEMD160_RIGHT_SHIFT[step],
+                )
+                + re
+            ) & 0xffffffff
+            ra, rb, rc, rd, re = re, rt, rb, ripemd160_rotl(rc, 10), rd
+
+        state = (
+            (state[1] + lc + rd) & 0xffffffff,
+            (state[2] + ld + re) & 0xffffffff,
+            (state[3] + le + ra) & 0xffffffff,
+            (state[4] + la + rb) & 0xffffffff,
+            (state[0] + lb + rc) & 0xffffffff,
+        )
+
+    return b"".join(word.to_bytes(4, "little") for word in state)
