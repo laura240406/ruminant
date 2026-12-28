@@ -826,6 +826,58 @@ def aes_256_decrypt():
     )
 
 
+@test("Cryptography", "Twofish 128-bit encrypt")
+def twofish_128_encrypt():
+    cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f"))
+    assert_eq(
+        cipher.encrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
+        "4d4ae97aaa0f017851aa7d5bc1b5035e",
+    )
+
+
+@test("Cryptography", "Twofish 128-bit decrypt")
+def twofish_128_decrypt():
+    cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f"))
+    assert_eq(
+        cipher.decrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
+        "6d90092e0a3dcf32919b0587fadff779",
+    )
+
+@test("Cryptography", "Twofish 192-bit encrypt")
+def twofish_192_encrypt():
+    cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f1011121314151617"))
+    assert_eq(
+        cipher.encrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
+        "e01046c0c679a8cf38bcca47a5e7c673",
+    )
+
+
+@test("Cryptography", "Twofish 192-bit decrypt")
+def twofish_192_decrypt():
+    cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f1011121314151617"))
+    assert_eq(
+        cipher.decrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
+        "0ae8881f68760e5e6253b33297dadf70",
+    )
+
+@test("Cryptography", "Twofish 256-bit encrypt")
+def twofish_256_encrypt():
+    cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    assert_eq(
+        cipher.encrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
+        "a32c61e3a95239507bfc0581fba34c1b",
+    )
+
+
+@test("Cryptography", "Twofish 256-bit decrypt")
+def twofish_256_decrypt():
+    cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    assert_eq(
+        cipher.decrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
+        "80efbf8553b589b8e2740bc368fffd2d",
+    )
+
+
 @test("Cryptography", "Poly1305")
 def poly1305():
     for key, msg, tag in (

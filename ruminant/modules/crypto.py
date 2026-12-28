@@ -324,6 +324,7 @@ class KdbxModule(module.RuminantModule):
                 encryption_algorithm = {
                     "AES-256 (NIST FIPS 197, CBC mode, PKCS #7 padding)": "aes",
                     "ChaCha20 (RFC 8439)": "chacha20",
+                    "Twofish": "twofish"
                 }.get(field["algorithm"]["name"])
             elif field["type"] == "Encryption IV/nonce":
                 iv = bytes.fromhex(field["iv"])
@@ -335,7 +336,7 @@ class KdbxModule(module.RuminantModule):
         if (
             meta["key"]["found"]
             and mode in ("2d", "2id")
-            and encryption_algorithm in ("aes", "chacha20")
+            and encryption_algorithm in ("aes", "chacha20", "twofish")
             and compression_algorithm in (None, "gzip")
         ):
             meta["key"]["can-decrypt"] = True
@@ -387,6 +388,8 @@ class KdbxModule(module.RuminantModule):
             match encryption_algorithm:
                 case "aes":
                     content = crypto.aes_cbc_pkcs7(decyption_key, iv, content)
+                case "twofish":
+                    content = crypto.twofish_cbc_pkcs7(decyption_key, iv, content)
                 case "chacha20":
                     content = crypto.chacha20(content, decyption_key, iv, 0)
 

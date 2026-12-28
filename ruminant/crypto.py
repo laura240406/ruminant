@@ -2,6 +2,7 @@ import os
 import hashlib
 import math
 import hmac
+import struct
 from . import constants
 from typing import Any, Callable, TYPE_CHECKING, cast
 
@@ -1040,3 +1041,229 @@ def ripemd160(data: bytes) -> bytes:
         )
 
     return b"".join(word.to_bytes(4, "little") for word in state)
+
+
+if TYPE_CHECKING:
+    class Twofish:
+        def __init__(self, key: bytes):
+            pass
+
+        def encrypt(self, block: bytes) -> bytes:
+            pass
+
+        def decrypt(self, block: bytes) -> bytes:
+            pass
+
+else:
+    try:
+        if native_mode:
+            raise Exception()
+
+        from Crypto.Cipher import Twofish as _Twofish
+
+        class Twofish:
+            def __init__(self, key: bytes):
+                assert len(key) in (16, 24, 32), "Unknown Twofish key length"
+                self.cipher = _Twofish.new(key, _Twofish.MODE_ECB)
+
+            def encrypt(self, block: bytes) -> bytes:
+                return self.cipher.encrypt(block)
+
+            def decrypt(self, block: bytes) -> bytes:
+                return self.cipher.decrypt(block)
+
+    except Exception:
+        class Twofish:
+            def __init__(self, key: bytes):
+                assert len(key) in (16, 24, 32), "Unknown Twofish key length"
+
+                k = len(key) // 8
+                words = struct.unpack(f"<{2 * k}I", key)
+                me, mo = words[0::2], words[1::2]
+
+                s = []
+                for i in range(k - 1, -1, -1):
+                    chunk = key[8 * i : 8 * i + 8]
+                    word = 0
+                    for r in range(0, 4):
+                        acc = 0
+                        for c in range(0, 8):
+                            acc ^= self._gf_mul(constants.TWOFISH_RS[r][c], chunk[c], 0x014d)
+                        word |= acc << (8 * r)
+                    s.append(word)
+
+                self._k = []
+                rho = 0x01010101
+                for i in range(0, 20):
+                    a = self._h(2 * i * rho, me)
+                    b = self._rol(self._h((2 * i + 1) * rho, mo), 8)
+                    self._k.append((a + b) & 0xffffffff)
+                    self._k.append(self._rol((a + 2 * b) & 0xffffffff, 9))
+
+                self._sbox = tuple(
+                    tuple(TWOFISH_MDS_COL[j][self._h_byte(j, x, s)] for x in range(0, 256))
+                    for j in range(0, 4)
+                )
+
+            @staticmethod
+            def _rol(x: int, n: int) -> int:
+                return ((x << n) | (x >> (32 - n))) & 0xffffffff
+
+            @staticmethod
+            def _ror(x: int, n: int) -> int:
+                return ((x >> n) | (x << (32 - n))) & 0xffffffff
+
+            @staticmethod
+            def _gf_mul(a: int, b: int, poly: int) -> int:
+                res = 0
+                for _ in range(0, 8):
+                    if b & 1:
+                        res ^= a
+
+                    hi = a & 0x80
+                    a = (a << 1) & 0xff
+
+                    if hi:
+                        a ^= poly & 0xff
+                        
+                    b >>= 1
+                return res
+
+            @staticmethod
+            def _build_q(t0, t1, t2, t3) -> tuple[int, ...]:
+                table = []
+                for x in range(0, 256):
+                    a0, b0 = x >> 4, x & 0x0f
+                    a1 = a0 ^ b0
+                    b1 = a0 ^ ((b0 >> 1) | ((b0 << 3) & 0x0f)) ^ ((8 * a0) & 0x0f)
+                    a2, b2 = t0[a1], t1[b1]
+                    a3 = a2 ^ b2
+                    b3 = a2 ^ ((b2 >> 1) | ((b2 << 3) & 0x0f)) ^ ((8 * a2) & 0x0f)
+                    table.append((t3[b3] << 4) | t2[a3])
+
+                return tuple(table)
+
+            @staticmethod
+            def _h_byte(j: int, y: int, l: list[int] | tuple[int, ...]) -> int:
+                k = len(l)
+                if k == 4:
+                    y = TWOFISH_Q_STAGES[0][j][y] ^ ((l[3] >> (8 * j)) & 0xff)
+
+                if k >= 3:
+                    y = TWOFISH_Q_STAGES[1][j][y] ^ ((l[2] >> (8 * j)) & 0xff)
+
+                y = TWOFISH_Q_STAGES[2][j][y] ^ ((l[1] >> (8 * j)) & 0xff)
+                y = TWOFISH_Q_STAGES[3][j][y] ^ ((l[0] >> (8 * j)) & 0xff)
+
+                return TWOFISH_Q_STAGES[4][j][y]
+
+            @classmethod
+            def _h(cls, x: int, l: tuple[int, ...]) -> int:
+                res = 0
+                for j in range(0, 4):
+                    res ^= TWOFISH_MDS_COL[j][cls._h_byte(j, (x >> (8 * j)) & 0xff, l)]
+
+                return res
+
+            def _g(self, x: int) -> int:
+                s0, s1, s2, s3 = self._sbox
+                return s0[x & 0xff] ^ s1[(x >> 8) & 0xff] ^ s2[(x >> 16) & 0xff] ^ s3[x >> 24]
+
+            def encrypt(self, data: bytes) -> bytes:
+                if len(data) != 16:
+                    raise ValueError("Block length must be 16 bytes")
+
+                k = self._k
+                r0, r1, r2, r3 = struct.unpack("<4I", data)
+                r0 ^= k[0]
+                r1 ^= k[1]
+                r2 ^= k[2]
+                r3 ^= k[3]
+                for i in range(0, 16):
+                    t0 = self._g(r0)
+                    t1 = self._g(self._rol(r1, 8))
+                    r2 = self._ror(r2 ^ ((t0 + t1 + k[2 * i + 8]) & 0xffffffff), 1)
+                    r3 = self._rol(r3, 1) ^ ((t0 + 2 * t1 + k[2 * i + 9]) & 0xffffffff)
+                    r0, r1, r2, r3 = r2, r3, r0, r1
+
+                return struct.pack("<4I", r2 ^ k[4], r3 ^ k[5], r0 ^ k[6], r1 ^ k[7])
+
+            def decrypt(self, data: bytes) -> bytes:
+                if len(data) != 16:
+                    raise ValueError("Block length must be 16 bytes")
+
+                k = self._k
+                r0, r1, r2, r3 = struct.unpack("<4I", data)
+                r0 ^= k[4]
+                r1 ^= k[5]
+                r2 ^= k[6]
+                r3 ^= k[7]
+                for i in range(15, -1, -1):
+                    t0 = self._g(r0)
+                    t1 = self._g(self._rol(r1, 8))
+                    r2 = self._rol(r2, 1) ^ ((t0 + t1 + k[2 * i + 8]) & 0xffffffff)
+                    r3 = self._ror(r3 ^ ((t0 + 2 * t1 + k[2 * i + 9]) & 0xffffffff), 1)
+                    r0, r1, r2, r3 = r2, r3, r0, r1
+
+                return struct.pack("<4I", r2 ^ k[0], r3 ^ k[1], r0 ^ k[2], r1 ^ k[3])
+
+
+        TWOFISH_Q0 = Twofish._build_q(
+            (0x8, 0x1, 0x7, 0xd, 0x6, 0xf, 0x3, 0x2, 0x0, 0xb, 0x5, 0x9, 0xe, 0xc, 0xa, 0x4),
+            (0xe, 0xc, 0xb, 0x8, 0x1, 0x2, 0x3, 0x5, 0xf, 0x4, 0xa, 0x6, 0x7, 0x0, 0x9, 0xd),
+            (0xb, 0xa, 0x5, 0xe, 0x6, 0xd, 0x9, 0x0, 0xc, 0x8, 0xf, 0x3, 0x2, 0x4, 0x7, 0x1),
+            (0xd, 0x7, 0xf, 0x4, 0x1, 0x2, 0x6, 0xe, 0x9, 0xb, 0x3, 0x0, 0x8, 0x5, 0xc, 0xa),
+        )
+
+        TWOFISH_Q1 = Twofish._build_q(
+            (0x2, 0x8, 0xb, 0xd, 0xf, 0x7, 0x6, 0xe, 0x3, 0x1, 0x9, 0x4, 0x0, 0xa, 0xc, 0x5),
+            (0x1, 0xe, 0x2, 0xb, 0x4, 0xc, 0x3, 0x7, 0x6, 0xd, 0xa, 0x5, 0xf, 0x9, 0x0, 0x8),
+            (0x4, 0xc, 0x7, 0x5, 0x1, 0x6, 0x9, 0xa, 0x0, 0xe, 0xd, 0x8, 0x2, 0xb, 0x3, 0xf),
+            (0xb, 0x9, 0x5, 0x1, 0xc, 0x3, 0xd, 0xe, 0x6, 0x4, 0x7, 0xf, 0x2, 0x0, 0x8, 0xa),
+        )
+
+        TWOFISH_MDS_COL = tuple(
+            tuple(
+                sum(Twofish._gf_mul(constants.TWOFISH_MDS[row][col], b, 0x169) << (8 * row) for row in range(4))
+                for b in range(256)
+            )
+            for col in range(4)
+        )
+
+        TWOFISH_Q_STAGES = (
+            (TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q0, TWOFISH_Q1),
+            (TWOFISH_Q1, TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q0),
+            (TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q1),
+            (TWOFISH_Q0, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q1),
+            (TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q0)
+        )
+
+
+def twofish_cbc(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+    assert len(iv) == 16, "invalid IV length"
+
+    f = Twofish(key).decrypt if decrypt else Twofish(key).encrypt
+
+    output_text = b""
+    input_text = iv + input_text
+
+    if decrypt:
+        for i in range(16, len(input_text), 16):
+            output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
+    else:
+        for i in range(16, len(input_text), 16):
+            output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+
+    return output_text
+
+
+def twofish_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+    output_text = twofish_cbc(key, iv, input_text, decrypt)
+
+    padding = output_text[-1]
+    assert padding > 0 and padding <= 16, "invalid padding"
+
+    for i in range(0, padding):
+        assert output_text[-1 - i] == padding
+
+    return output_text[:-padding]

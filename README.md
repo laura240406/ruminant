@@ -55,7 +55,7 @@ Ruminant is still in early alpha but it can already process the following file t
 * PEM
 * PGP (binary or armored)
 * KeePass KDBX
-  * including AES and ChaCha20 decryption, no Twofish though
+  * including AES, ChaCha20 and Twofish decryption
 * Age
 * LUKS 1/2
   * encryption for LUKS2 when used with aes-xts-plain64 and supplied MK
