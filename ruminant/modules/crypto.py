@@ -800,21 +800,30 @@ class LuksModule(module.RuminantModule):
                             keyslot["type"] == "luks2"
                             and keyslot["af"]["type"] == "luks1"
                             and keyslot["area"]["encryption"] == "aes-xts-plain64"
-                            and keyslot["kdf"]["type"] in ("argon2i", "argon2d", "argon2id")
+                            and keyslot["kdf"]["type"] in ("argon2i", "argon2d", "argon2id", "pbkdf2")
                         ):
                             self.buf.seek(int(keyslot["area"]["offset"]))
                             stripes = self.buf.read(int(keyslot["area"]["size"]))
 
                             kdf = keyslot["kdf"]
-                            skey = crypto.argon2(
-                                cast(str, pkey).encode("utf-8"),
-                                base64.b64decode(kdf["salt"]),
-                                int(kdf["time"]),
-                                int(kdf["memory"]),
-                                int(kdf["cpus"]),
-                                keyslot["area"]["key_size"],
-                                kdf["type"][6:],
-                            )
+                            if kdf["type"] == "pbkdf2":
+                                skey = hashlib.pbkdf2_hmac(
+                                    kdf["hash"],
+                                    cast(str, pkey).encode("utf-8"),
+                                    base64.b64decode(kdf["salt"]),
+                                    int(kdf["iterations"]),
+                                    keyslot["area"]["key_size"],
+                                )
+                            else:
+                                skey = crypto.argon2(
+                                    cast(str, pkey).encode("utf-8"),
+                                    base64.b64decode(kdf["salt"]),
+                                    int(kdf["time"]),
+                                    int(kdf["memory"]),
+                                    int(kdf["cpus"]),
+                                    keyslot["area"]["key_size"],
+                                    kdf["type"][6:],
+                                )
 
                             sbuf = crypto.CryptoBuf(
                                 Buf(stripes),
