@@ -334,6 +334,44 @@ def dmcrypt(cipher: str, key: bytes, sector_size: int, base: int = 0) -> Callabl
 
                     return plaintext
 
+        case "twofish", "xts":
+
+            def gma(tweak: bytes) -> bytes:
+                itweak = int.from_bytes(tweak, "little")
+                carry = itweak >> 127
+                itweak <<= 1
+                if carry:
+                    itweak ^= 0x87
+                itweak &= (2**128) - 1
+                return itweak.to_bytes(16, "little")
+
+            def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                C1 = Twofish(key[: len(key) >> 1])
+                C2 = Twofish(key[len(key) >> 1 :])
+
+                plaintext = b""
+
+                sector = -1
+                T = b""
+                for i in range(offset, offset + len(ciphertext), 16):
+                    c = ciphertext[i - offset : i - offset + 16]
+
+                    if i // sector_size != sector:
+                        sector = i // sector_size
+                        T = C2.encrypt(iv(i))
+
+                        for j in range(0, (i % sector_size) // 16):
+                            T = gma(T)
+
+                    c = bytes([x ^ y for x, y in zip(c, T)])
+                    c = C1.decrypt(c)
+                    c = bytes([x ^ y for x, y in zip(c, T)])
+                    T = gma(T)
+
+                    plaintext += c
+
+                return plaintext
+
         case _:
             raise ValueError(f"Invalid cipher in {cipher}")
 
