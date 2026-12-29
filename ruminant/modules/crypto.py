@@ -732,6 +732,9 @@ class LuksModule(module.RuminantModule):
                 meta["header"]["uuid"] = self.buf.rs(40)
 
                 meta["header"]["key-slots"] = []
+                key_bytes = meta["header"]["key-bytes"]
+                cipher = (meta["header"]["cipher-name"], meta["header"]["cipher-mode"])
+                master_key = None
                 for i in range(0, 8):
                     ks = {}
                     ks["active"] = utils.unraw(
@@ -745,6 +748,68 @@ class LuksModule(module.RuminantModule):
                     ks["key-material-offset"] = self.buf.ru32()
                     ks["stripes"] = self.buf.ru32()
                     meta["header"]["key-slots"].append(ks)
+
+                for ks in meta["header"]["key-slots"]:
+                    if ks["active"] != "enabled":
+                        continue
+
+                    offset = ks["key-material-offset"] * 512
+                    size = ((ks["stripes"] * key_bytes + 511) // 512) * 512
+                    blob = b"pbkdf2" + bytes.fromhex(ks["salt"])
+
+                    stripes = b""
+                    with self.buf:
+                        self.buf.seek(offset)
+                        stripes = self.buf.read(size)
+                        blob += stripes
+
+                    name = hashlib.sha256(blob).hexdigest()
+                    rkey = secrets.get("r" + name)
+                    pkey = secrets.get("p" + name)
+
+                    ks["key"] = {}
+                    ks["key"]["raw-name"] = "r" + name
+                    ks["key"]["password-name"] = "p" + name
+                    ks["key"]["found"] = rkey is not None or pkey is not None
+
+                    key = b""
+                    if pkey is not None and cipher == ("aes", "xts-plain64") and stripes:
+                        skey = hashlib.pbkdf2_hmac(
+                            meta["header"]["hash-spec"],
+                            cast(str, pkey).encode("utf-8"),
+                            bytes.fromhex(ks["salt"]),
+                            ks["iterations"],
+                            key_bytes,
+                        )
+                        sbuf = crypto.CryptoBuf(
+                            Buf(stripes),
+                            crypto.aes_xts_plain64(skey[: len(skey) >> 1], skey[len(skey) >> 1 :], 512),
+                        )
+                        sbuf._page_size = 512
+                        key = crypto.af_merge(
+                            sbuf.read(ks["stripes"] * key_bytes),
+                            ks["stripes"],
+                            key_bytes,
+                            meta["header"]["hash-spec"],
+                        )
+                    if rkey is not None:
+                        key = bytes.fromhex(cast(str, rkey))
+
+                    if key != b"" and master_key is None:
+                        master_key = key
+
+                if master_key is not None and cipher == ("aes", "xts-plain64"):
+                    self.buf.seek(meta["header"]["payload-offset"] * 512)
+                    with self.buf.sub(self.buf.available()):
+                        buf = crypto.CryptoBuf(
+                            self.buf,
+                            crypto.aes_xts_plain64(
+                                master_key[: len(master_key) // 2],
+                                master_key[len(master_key) // 2 :],
+                                512,
+                            ),
+                        )
+                        meta["data"] = chew(buf)
 
                 self.buf.skip(self.buf.available())
             case 2:
