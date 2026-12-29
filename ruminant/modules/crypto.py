@@ -733,7 +733,7 @@ class LuksModule(module.RuminantModule):
 
                 meta["header"]["key-slots"] = []
                 key_bytes = meta["header"]["key-bytes"]
-                cipher = (meta["header"]["cipher-name"], meta["header"]["cipher-mode"])
+                cipher = meta["header"]["cipher-name"] + "-" + meta["header"]["cipher-mode"]
                 master_key = None
                 for i in range(0, 8):
                     ks = {}
@@ -773,7 +773,7 @@ class LuksModule(module.RuminantModule):
                     ks["key"]["found"] = rkey is not None or pkey is not None
 
                     key = b""
-                    if pkey is not None and cipher == ("aes", "xts-plain64") and stripes:
+                    if pkey is not None and cipher in ("aes-xts-plain64", "twofish-xts-plain64") and stripes:
                         skey = hashlib.pbkdf2_hmac(
                             meta["header"]["hash-spec"],
                             cast(str, pkey).encode("utf-8"),
@@ -783,7 +783,7 @@ class LuksModule(module.RuminantModule):
                         )
                         sbuf = crypto.CryptoBuf(
                             Buf(stripes),
-                            crypto.aes_xts_plain64(skey[: len(skey) >> 1], skey[len(skey) >> 1 :], 512),
+                            crypto.dmcrypt(cipher, skey, 512),
                         )
                         sbuf._page_size = 512
                         key = crypto.af_merge(
@@ -798,14 +798,14 @@ class LuksModule(module.RuminantModule):
                     if key != b"" and master_key is None:
                         master_key = key
 
-                if master_key is not None and cipher == ("aes", "xts-plain64"):
+                if master_key is not None and cipher in ("aes-xts-plain64", "twofish-xts-plain64"):
                     self.buf.seek(meta["header"]["payload-offset"] * 512)
                     with self.buf.sub(self.buf.available()):
                         buf = crypto.CryptoBuf(
                             self.buf,
-                            crypto.aes_xts_plain64(
-                                master_key[: len(master_key) // 2],
-                                master_key[len(master_key) // 2 :],
+                            crypto.dmcrypt(
+                                cipher,
+                                master_key,
                                 512,
                             ),
                         )
@@ -864,7 +864,7 @@ class LuksModule(module.RuminantModule):
                         if (
                             keyslot["type"] == "luks2"
                             and keyslot["af"]["type"] == "luks1"
-                            and keyslot["area"]["encryption"] == "aes-xts-plain64"
+                            and keyslot["area"]["encryption"] in ("aes-xts-plain64", "twofish-xts-plain64")
                             and keyslot["kdf"]["type"] in ("argon2i", "argon2d", "argon2id", "pbkdf2")
                         ):
                             self.buf.seek(int(keyslot["area"]["offset"]))
@@ -892,7 +892,7 @@ class LuksModule(module.RuminantModule):
 
                             sbuf = crypto.CryptoBuf(
                                 Buf(stripes),
-                                crypto.aes_xts_plain64(skey[: len(skey) >> 1], skey[len(skey) >> 1 :], 512),
+                                crypto.dmcrypt(keyslot["area"]["encryption"], skey, 512),
                             )
                             sbuf._page_size = 16
 
@@ -906,19 +906,19 @@ class LuksModule(module.RuminantModule):
                         key = bytes.fromhex(cast(str, rkey))
 
                     if key != b"":
-                        keys[int(index)] = [key[: len(key) // 2], key[len(key) // 2 :]]
+                        keys[int(index)] = key
 
                 for index, segment in meta["json"].get("segments", {}).items():
                     index = int(index)
 
-                    if index in keys and segment.get("encryption") == "aes-xts-plain64":
+                    if index in keys and segment.get("encryption") in ("aes-xts-plain64", "twofish-xts-plain64"):
                         self.buf.seek(int(segment["offset"]))
                         with self.buf.sub(segment["size"] if segment["size"] != "dynamic" else self.buf.available()):
                             buf = crypto.CryptoBuf(
                                 self.buf,
-                                crypto.aes_xts_plain64(
-                                    keys[index][0],
-                                    keys[index][1],
+                                crypto.dmcrypt(
+                                    segment["encryption"],
+                                    keys[index],
                                     segment["sector_size"],
                                 ),
                             )

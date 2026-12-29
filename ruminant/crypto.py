@@ -263,60 +263,79 @@ else:
                 return bytes(res)
 
 
-def aes_xts_plain64(K1: bytes, K2: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
-    def gma(tweak: bytes) -> bytes:
-        itweak = int.from_bytes(tweak, "little")
-        carry = itweak >> 127
-        itweak <<= 1
-        if carry:
-            itweak ^= 0x87
-        itweak &= (2**128) - 1
-        return itweak.to_bytes(16, "little")
+def dmcrypt(cipher: str, key: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
+    cp = cipher.split("-")
+    iv: Callable[[int], bytes]
+    decrypt: Callable[[int, bytes], bytes]
 
-    def decrypt(offset: int, ciphertext: bytes) -> bytes:
-        assert offset % 16 == 0, "unaligned"
-        offset += base
+    match cp[2]:
+        case "plain64":
 
-        try:
-            assert offset % sector_size == 0
+            def iv(i: int) -> bytes:
+                return (i // 512).to_bytes(16, "little")
 
-            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        case _:
+            raise ValueError(f"Invalid IV in {cipher}")
 
-            plaintext = b""
-            for i in range(0, len(ciphertext), sector_size):
-                dec = Cipher(
-                    algorithms.AES(K1 + K2),
-                    modes.XTS(((i + offset) // 512).to_bytes(16, "little")),
-                ).decryptor()
-                plaintext += dec.update(ciphertext[i : i + sector_size]) + dec.finalize()
+    match cp[:2]:
+        case "aes", "xts":
 
-            return plaintext
-        except Exception:
-            C1 = AES(K1)
-            C2 = AES(K2)
+            def gma(tweak: bytes) -> bytes:
+                itweak = int.from_bytes(tweak, "little")
+                carry = itweak >> 127
+                itweak <<= 1
+                if carry:
+                    itweak ^= 0x87
+                itweak &= (2**128) - 1
+                return itweak.to_bytes(16, "little")
 
-            plaintext = b""
+            def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                assert offset % 16 == 0, "unaligned"
+                offset += base
 
-            sector = -1
-            T = b""
-            for i in range(offset, offset + len(ciphertext), 16):
-                c = ciphertext[i - offset : i - offset + 16]
+                try:
+                    assert offset % sector_size == 0
 
-                if i // sector_size != sector:
-                    sector = i // sector_size
-                    T = C2.encrypt((i // 512).to_bytes(16, "little"))
+                    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-                    for j in range(0, (i % sector_size) // 16):
+                    plaintext = b""
+                    for i in range(0, len(ciphertext), sector_size):
+                        dec = Cipher(
+                            algorithms.AES(key),
+                            modes.XTS(iv((i + offset))),
+                        ).decryptor()
+                        plaintext += dec.update(ciphertext[i : i + sector_size]) + dec.finalize()
+
+                    return plaintext
+                except Exception:
+                    C1 = AES(key[: len(key) >> 1])
+                    C2 = AES(key[len(key) >> 1 :])
+
+                    plaintext = b""
+
+                    sector = -1
+                    T = b""
+                    for i in range(offset, offset + len(ciphertext), 16):
+                        c = ciphertext[i - offset : i - offset + 16]
+
+                        if i // sector_size != sector:
+                            sector = i // sector_size
+                            T = C2.encrypt(iv(i))
+
+                            for j in range(0, (i % sector_size) // 16):
+                                T = gma(T)
+
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        c = C1.decrypt(c)
+                        c = bytes([x ^ y for x, y in zip(c, T)])
                         T = gma(T)
 
-                c = bytes([x ^ y for x, y in zip(c, T)])
-                c = C1.decrypt(c)
-                c = bytes([x ^ y for x, y in zip(c, T)])
-                T = gma(T)
+                        plaintext += c
 
-                plaintext += c
+                    return plaintext
 
-            return plaintext
+        case _:
+            raise ValueError(f"Invalid cipher in {cipher}")
 
     return decrypt
 
