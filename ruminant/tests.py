@@ -1,5 +1,6 @@
 # mypy: disable-error-code="no-redef"
 from . import utils, crypto
+from .crypto import PGPussy
 from .buf import Buf
 from typing import Callable, Any
 
@@ -939,13 +940,13 @@ def poly1305():
             "13000000000000000000000000000000",
         ),
     ):
-        assert_eq(crypto.poly1305(bytes.fromhex(msg), bytes.fromhex(key)).hex(), tag)
+        assert_eq(PGPussy.poly1305(bytes.fromhex(msg), bytes.fromhex(key)).hex(), tag)
 
 
 @test("Cryptography", "ChaCha20-Poly1305")
 def chacha20_poly1305():
     assert_eq(
-        crypto.chacha20_poly1305(
+        PGPussy.chacha20_poly1305(
             bytes.fromhex(
                 "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
             ),
@@ -960,13 +961,13 @@ def chacha20_poly1305():
 
 @test("Cryptography", "RIPEMD-160")
 def ripemd160():
-    assert_eq(crypto.ripemd160(b"message digest").hex(), "5d0689ef49d2fae572b881b123a85ffa21595f36")
+    assert_eq(PGPussy.ripemd160(b"message digest").hex(), "5d0689ef49d2fae572b881b123a85ffa21595f36")
 
 
 @test("Cryptography", "Argon2i")
 def argon2i():
     assert_eq(
-        crypto.argon2(b"\x01" * 32, b"\x02" * 32, 4, 32, 4, 32, "i").hex(),
+        PGPussy.argon2(b"\x01" * 32, b"\x02" * 32, 4, 32, 4, 32, "i").hex(),
         "3987246ad001e4d85bf24829332821ee38aec95434e9d13df3fd7fb783fdd45d",
     )
 
@@ -974,7 +975,7 @@ def argon2i():
 @test("Cryptography", "Argon2d")
 def argon2d():
     assert_eq(
-        crypto.argon2(b"\x01" * 32, b"\x02" * 32, 4, 32, 4, 32, "d").hex(),
+        PGPussy.argon2(b"\x01" * 32, b"\x02" * 32, 4, 32, 4, 32, "d").hex(),
         "e45d62c8c56b1756428d10d8d0fa34bb7588b1f3f5065530d72ac3dedd6e864d",
     )
 
@@ -982,7 +983,7 @@ def argon2d():
 @test("Cryptography", "Argon2id")
 def argon2id():
     assert_eq(
-        crypto.argon2(b"\x01" * 32, b"\x02" * 32, 4, 32, 4, 32, "id").hex(),
+        PGPussy.argon2(b"\x01" * 32, b"\x02" * 32, 4, 32, 4, 32, "id").hex(),
         "e93820f3bea5f680d17351abc63a2b06a76152bc7643b4dec49fbf1eb5eec562",
     )
 
@@ -991,7 +992,7 @@ def argon2id():
 def curve25519():
     # Alice public
     assert_eq(
-        crypto.curve25519(
+        PGPussy.curve25519(
             b"\x09" + bytes(31), bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
         ).hex(),
         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
@@ -999,7 +1000,7 @@ def curve25519():
 
     # Bob public
     assert_eq(
-        crypto.curve25519(
+        PGPussy.curve25519(
             b"\x09" + bytes(31), bytes.fromhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
         ).hex(),
         "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
@@ -1007,7 +1008,7 @@ def curve25519():
 
     # Alice shared
     assert_eq(
-        crypto.curve25519(
+        PGPussy.curve25519(
             bytes.fromhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"),
             bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"),
         ).hex(),
@@ -1016,7 +1017,7 @@ def curve25519():
 
     # Bob shared
     assert_eq(
-        crypto.curve25519(
+        PGPussy.curve25519(
             bytes.fromhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"),
             bytes.fromhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"),
         ).hex(),

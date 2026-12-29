@@ -1,4 +1,5 @@
-from .. import module, utils, constants, ruminant_types, crypto
+from .. import module, utils, constants, ruminant_types
+from ..crypto import PGPussy
 from ..buf import Buf
 from . import chew
 import tempfile
@@ -2260,7 +2261,7 @@ class CtrOtpModule(module.RuminantModule):
 
         block = buf.peek(16)
         for name, (key, iv) in constants.CTR_OTP_KEYS.items():
-            block = crypto.aes_cbc(key, iv, block)
+            block = PGPussy.aes_cbc(key, iv, block)
 
             if block[:4] == b"\x0f\xb0\xad\xde":
                 return True
@@ -2274,11 +2275,11 @@ class CtrOtpModule(module.RuminantModule):
         if self.buf.peek(4) != b"\x0f\xb0\xad\xde":
             block = self.buf.peek(16)
             for name, (key, iv) in constants.CTR_OTP_KEYS.items():
-                block = crypto.aes_cbc(key, iv, block)
+                block = PGPussy.aes_cbc(key, iv, block)
 
                 if block[:4] == b"\x0f\xb0\xad\xde":
                     meta["encryption"] = name
-                    self.buf = Buf(crypto.aes_cbc(key, iv, self.buf.read(256)))
+                    self.buf = Buf(PGPussy.aes_cbc(key, iv, self.buf.read(256)))
                     break
         else:
             meta["encryption"] = "NONE"

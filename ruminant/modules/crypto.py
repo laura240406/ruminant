@@ -1,4 +1,5 @@
 from .. import module, utils, secrets, crypto, ruminant_types
+from ..crypto import PGPussy
 from ..buf import Buf, UnitException
 from ..constants import AGE_DRAND_CHAINS
 from . import chew
@@ -341,7 +342,7 @@ class KdbxModule(module.RuminantModule):
         ):
             meta["key"]["can-decrypt"] = True
             R = hashlib.sha256(hashlib.sha256(cast(str, secrets.get(meta["hmac-sha256"])).encode("utf8")).digest()).digest()
-            T = crypto.argon2(
+            T = PGPussy.argon2(
                 R,
                 bytes.fromhex(params["S"]),
                 params["I"],
@@ -387,11 +388,11 @@ class KdbxModule(module.RuminantModule):
 
             match encryption_algorithm:
                 case "aes":
-                    content = crypto.aes_cbc_pkcs7(decyption_key, iv, content)
+                    content = PGPussy.aes_cbc_pkcs7(decyption_key, iv, content)
                 case "twofish":
-                    content = crypto.twofish_cbc_pkcs7(decyption_key, iv, content)
+                    content = PGPussy.twofish_cbc_pkcs7(decyption_key, iv, content)
                 case "chacha20":
-                    content = crypto.chacha20(content, decyption_key, iv, 0)
+                    content = PGPussy.chacha20(content, decyption_key, iv, 0)
 
             match compression_algorithm:
                 case "gzip":
@@ -471,7 +472,7 @@ class KdbxModule(module.RuminantModule):
 
                         keystream = b""
                         for i in range(index // 64, (index + len(x) + 63) // 64):
-                            keystream += crypto.chacha_block(
+                            keystream += PGPussy.chacha_block(
                                 b"expand 32-byte k" + inner_key[:32] + i.to_bytes(4, "little") + inner_key[32:44]
                             )
 
@@ -588,25 +589,25 @@ class AgeModule(module.RuminantModule):
 
                             stanza["key"] = {"name": name, "found": key is not None}
                             if key is not None:
-                                if not crypto.bech32_verify_checksum(cast(str, key)):
+                                if not PGPussy.bech32_verify_checksum(cast(str, key)):
                                     stanza["key"]["correct"] = False
                                 else:
                                     data_part = cast(str, key).split("1")[-1][:-6].lower()
                                     words = ["qpzry9x8gf2tvdw0s3jn54khce6mua7l".find(c) for c in data_part]
-                                    priv = bytes(crypto.bech32_convertbits(words, 5, 8, pad=False))
+                                    priv = bytes(PGPussy.bech32_convertbits(words, 5, 8, pad=False))
 
-                                    pub = crypto.curve25519(b"\x09" + bytes(31), priv)
-                                    words = crypto.bech32_convertbits(pub, 8, 5)
-                                    checksum = crypto.bech32_create_checksum("age", words)
+                                    pub = PGPussy.curve25519(b"\x09" + bytes(31), priv)
+                                    words = PGPussy.bech32_convertbits(pub, 8, 5)
+                                    checksum = PGPussy.bech32_create_checksum("age", words)
                                     encoded_data = "".join(["qpzry9x8gf2tvdw0s3jn54khce6mua7l"[i] for i in words + checksum])
                                     recipient = "age1" + encoded_data
                                     stanza["recipient"] = recipient
 
-                                    shared_secret = crypto.curve25519(
+                                    shared_secret = PGPussy.curve25519(
                                         base64.b64decode(stanza["arguments"]["ephemeral-share"] + "==="),
                                         priv,
                                     )
-                                    wrap_key = crypto.hkdf_sha256(
+                                    wrap_key = PGPussy.hkdf_sha256(
                                         shared_secret,
                                         salt=base64.b64decode(stanza["arguments"]["ephemeral-share"] + "===") + pub,
                                         info=b"age-encryption.org/v1/X25519",
@@ -615,7 +616,7 @@ class AgeModule(module.RuminantModule):
                                     stanza["wrap-key"] = wrap_key.hex()
 
                                     try:
-                                        file_key = crypto.chacha20_poly1305(
+                                        file_key = PGPussy.chacha20_poly1305(
                                             bytes.fromhex(stanza["wrapped-key"])[:-16],
                                             wrap_key,
                                             bytes(12),
@@ -653,7 +654,7 @@ class AgeModule(module.RuminantModule):
                                 stanza["wrap-key"] = wrap_key.hex()
 
                                 try:
-                                    file_key = crypto.chacha20_poly1305(
+                                    file_key = PGPussy.chacha20_poly1305(
                                         bytes.fromhex(stanza["wrapped-key"])[:-16],
                                         wrap_key,
                                         bytes(12),
@@ -670,19 +671,19 @@ class AgeModule(module.RuminantModule):
                     meta["data"]["file-key"] = file_key.hex()
                     with self.buf:
                         self.buf.seek(0)
-                        header_key = crypto.hkdf_sha256(file_key, info=b"header", length=32)
+                        header_key = PGPussy.hkdf_sha256(file_key, info=b"header", length=32)
                         header_hmac = hmac.new(header_key, self.buf.read(header_length), hashlib.sha256).hexdigest()
                         meta["data"]["header-mac"]["correct"] = meta["data"]["header-mac"]["value"] == header_hmac
                         if not meta["data"]["header-mac"]["correct"]:
                             meta["data"]["header-mac"]["actual"] = header_hmac
 
-                    payload_key = crypto.hkdf_sha256(file_key, salt=nonce, info=b"payload", length=32)
+                    payload_key = PGPussy.hkdf_sha256(file_key, salt=nonce, info=b"payload", length=32)
                     fd = utils.tempfd()
                     counter = 0
                     while self.buf.available() > 0:
                         block = self.buf.read(min(65536 + 16, self.buf.available()))
                         block, tag = block[:-16], block[-16:]
-                        block = crypto.chacha20_poly1305(
+                        block = PGPussy.chacha20_poly1305(
                             block,
                             payload_key,
                             counter.to_bytes(11, "big") + (b"\x00" if self.buf.available() > 0 else b"\x01"),
@@ -783,10 +784,10 @@ class LuksModule(module.RuminantModule):
                         )
                         sbuf = crypto.CryptoBuf(
                             Buf(stripes),
-                            crypto.dmcrypt(cipher, skey, 512),
+                            PGPussy.dmcrypt(cipher, skey, 512),
                         )
                         sbuf._page_size = 512
-                        key = crypto.af_merge(
+                        key = PGPussy.af_merge(
                             sbuf.read(ks["stripes"] * key_bytes),
                             ks["stripes"],
                             key_bytes,
@@ -803,7 +804,7 @@ class LuksModule(module.RuminantModule):
                     with self.buf.sub(self.buf.available()):
                         buf = crypto.CryptoBuf(
                             self.buf,
-                            crypto.dmcrypt(
+                            PGPussy.dmcrypt(
                                 cipher,
                                 master_key,
                                 512,
@@ -880,7 +881,7 @@ class LuksModule(module.RuminantModule):
                                     keyslot["area"]["key_size"],
                                 )
                             else:
-                                skey = crypto.argon2(
+                                skey = PGPussy.argon2(
                                     cast(str, pkey).encode("utf-8"),
                                     base64.b64decode(kdf["salt"]),
                                     int(kdf["time"]),
@@ -892,11 +893,11 @@ class LuksModule(module.RuminantModule):
 
                             sbuf = crypto.CryptoBuf(
                                 Buf(stripes),
-                                crypto.dmcrypt(keyslot["area"]["encryption"], skey, 512),
+                                PGPussy.dmcrypt(keyslot["area"]["encryption"], skey, 512),
                             )
                             sbuf._page_size = 16
 
-                            key = crypto.af_merge(
+                            key = PGPussy.af_merge(
                                 sbuf.read(keyslot["af"]["stripes"] * keyslot["key_size"]),
                                 keyslot["af"]["stripes"],
                                 keyslot["key_size"],
@@ -916,7 +917,7 @@ class LuksModule(module.RuminantModule):
                         with self.buf.sub(segment["size"] if segment["size"] != "dynamic" else self.buf.available()):
                             buf = crypto.CryptoBuf(
                                 self.buf,
-                                crypto.dmcrypt(
+                                PGPussy.dmcrypt(
                                     segment["encryption"],
                                     keys[index],
                                     segment["sector_size"],
@@ -1660,7 +1661,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x30" + bytes.fromhex(ops[2][1:-1]))
                 elif self.mode == "bch":
-                    script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[2][1:-1]), 0, "bitcoincash")
+                    script["parsed"]["address"] = PGPussy.cashaddr_encode(bytes.fromhex(ops[2][1:-1]), 0, "bitcoincash")
                 elif self.mode == "doge":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x1e" + bytes.fromhex(ops[2][1:-1]))
                 elif self.mode == "name":
@@ -1673,13 +1674,13 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(ops[0][1:-1])))
                 script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
 
-                public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
+                public_key_hash = PGPussy.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
                 if self.mode in ("btc", "bsv"):
                     script["parsed"]["address"] = utils.b58check_encode(b"\x00" + public_key_hash)
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x30" + public_key_hash)
                 elif self.mode == "bch":
-                    script["parsed"]["address"] = crypto.cashaddr_encode(public_key_hash, 0, "bitcoincash")
+                    script["parsed"]["address"] = PGPussy.cashaddr_encode(public_key_hash, 0, "bitcoincash")
                 elif self.mode == "doge":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x1e" + public_key_hash)
                 elif self.mode == "name":
@@ -1692,8 +1693,8 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"]["signature"] = ops[0][1:-1]
                 script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(ops[1][1:-1]))
 
-                public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
-                script["parsed"]["address"] = crypto.cashaddr_encode(public_key_hash, 0, "bitcoincash")
+                public_key_hash = PGPussy.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
+                script["parsed"]["address"] = PGPussy.cashaddr_encode(public_key_hash, 0, "bitcoincash")
             elif is_input and len(ops) == 1 and ops[0].startswith("<30") and len(ops[0]) in (140, 141, 142, 143, 144, 145, 146):
                 script["type"] = "p2pk-sig"
                 script["parsed"] = {}
@@ -1714,34 +1715,40 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["script-hash"] = ops[1][1:-1]
 
                 if self.mode == "btc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("bc", 0, bytes.fromhex(ops[1][1:-1]), 1)
                 elif self.mode == "ltc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("ltc", 0, bytes.fromhex(ops[1][1:-1]), 1)
                 elif self.mode == "nc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("nc", 0, bytes.fromhex(ops[1][1:-1]), 1)
                 elif self.mode == "btcrt":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("bcrt", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("bcrt", 0, bytes.fromhex(ops[1][1:-1]), 1)
                 elif self.mode == "btctest":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("t", 0, bytes.fromhex(ops[1][1:-1]), 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("t", 0, bytes.fromhex(ops[1][1:-1]), 1)
             elif not is_input and len(ops) == 2 and ops[0] == "OP_1" and len(ops[1]) == 66:
                 script["type"] = "p2tr"
                 script["parsed"] = {}
                 script["parsed"]["taproot-hash"] = ops[1][1:-1]
 
                 if self.mode == "btc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("bc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address(
+                        "bc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
+                    )
                 elif self.mode == "ltc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address(
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address(
                         "ltc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
                     )
                 elif self.mode == "name":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("nc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address(
+                        "nc", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
+                    )
                 elif self.mode == "btcrt":
-                    script["parsed"]["address"] = crypto.encode_segwit_address(
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address(
                         "bcrt", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
                     )
                 elif self.mode == "btctest":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("t", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address(
+                        "t", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
+                    )
             elif not is_input and len(ops) == 3 and ops[0] == "OP_HASH160" and ops[1][0] == "<" and ops[2] == "OP_EQUAL":
                 script["type"] = "p2sh"
                 script["parsed"] = {}
@@ -1752,7 +1759,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 elif self.mode == "ltc":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x32" + bytes.fromhex(ops[1][1:-1]))
                 elif self.mode == "bch":
-                    script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
+                    script["parsed"]["address"] = PGPussy.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
                 elif self.mode == "doge":
                     script["parsed"]["address"] = utils.b58check_encode(b"\x16" + bytes.fromhex(ops[1][1:-1]))
                 elif self.mode == "name":
@@ -1770,7 +1777,7 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["type"] = "p2sh32"
                 script["parsed"] = {}
                 script["parsed"]["script-hash"] = ops[1][1:-1]
-                script["parsed"]["address"] = crypto.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
+                script["parsed"]["address"] = PGPussy.cashaddr_encode(bytes.fromhex(ops[1][1:-1]), 1, "bitcoincash")
             elif (
                 len(ops) >= 5
                 and ops[1] == "OP_CHECKSIG"
@@ -1855,17 +1862,17 @@ class BitcoinBlockModule(module.RuminantModule):
                     script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
                     script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
 
-                    public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(segwit_stack[1])).digest())
+                    public_key_hash = PGPussy.ripemd160(hashlib.sha256(bytes.fromhex(segwit_stack[1])).digest())
                     if self.mode == "btc":
-                        script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, public_key_hash, 1)
+                        script["parsed"]["address"] = PGPussy.encode_segwit_address("bc", 0, public_key_hash, 1)
                     elif self.mode == "ltc":
-                        script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, public_key_hash, 1)
+                        script["parsed"]["address"] = PGPussy.encode_segwit_address("ltc", 0, public_key_hash, 1)
                     elif self.mode == "nc":
-                        script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, public_key_hash, 1)
+                        script["parsed"]["address"] = PGPussy.encode_segwit_address("nc", 0, public_key_hash, 1)
                     elif self.mode == "btcrt":
-                        script["parsed"]["address"] = crypto.encode_segwit_address("bcrt", 0, public_key_hash, 1)
+                        script["parsed"]["address"] = PGPussy.encode_segwit_address("bcrt", 0, public_key_hash, 1)
                     elif self.mode == "btctest":
-                        script["parsed"]["address"] = crypto.encode_segwit_address("t", 0, public_key_hash, 1)
+                        script["parsed"]["address"] = PGPussy.encode_segwit_address("t", 0, public_key_hash, 1)
 
                 elif (len(segwit_stack) == 1 and len(segwit_stack[0]) in (128, 130)) or (
                     len(segwit_stack) == 2 and segwit_stack[1][:2] == "50" and len(segwit_stack[0]) in (128, 130)
@@ -1932,17 +1939,17 @@ class BitcoinBlockModule(module.RuminantModule):
                 script["parsed"]["signature"] = utils.read_der(Buf(bytes.fromhex(segwit_stack[0])))
                 script["parsed"]["public-key"] = self.unpack_key(bytes.fromhex(segwit_stack[1]))
 
-                public_key_hash = crypto.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
+                public_key_hash = PGPussy.ripemd160(hashlib.sha256(bytes.fromhex(ops[1][1:-1])).digest())
                 if self.mode == "btc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("bc", 0, public_key_hash, 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("bc", 0, public_key_hash, 1)
                 elif self.mode == "ltc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("ltc", 0, public_key_hash, 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("ltc", 0, public_key_hash, 1)
                 elif self.mode == "nc":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("nc", 0, public_key_hash, 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("nc", 0, public_key_hash, 1)
                 elif self.mode == "btcrt":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("bcrt", 0, public_key_hash, 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("bcrt", 0, public_key_hash, 1)
                 elif self.mode == "btctest":
-                    script["parsed"]["address"] = crypto.encode_segwit_address("t", 0, public_key_hash, 1)
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("t", 0, public_key_hash, 1)
             elif is_input and len(ops) == 1 and len(ops[0]) == 46 and ops[0][:5] == "<0014":
                 script["type"] = "p2sh-p2wpkh"
                 script["parsed"] = {}
@@ -2226,7 +2233,7 @@ class AesCryptModule(module.RuminantModule):
                     )
 
                     if meta["password"]["correct"]:
-                        blob = crypto.aes_cbc(wrap_key, bytes.fromhex(meta["wrap-iv"]), blob)
+                        blob = PGPussy.aes_cbc(wrap_key, bytes.fromhex(meta["wrap-iv"]), blob)
                         iv = blob[:16]
                         key = blob[16:]
 
@@ -2244,14 +2251,14 @@ class AesCryptModule(module.RuminantModule):
                             remaining -= block_size
                             block = self.buf.read(block_size)
 
-                            fd.write(crypto.aes_cbc(key, iv, block))
+                            fd.write(PGPussy.aes_cbc(key, iv, block))
                             iv = block[-16:]
 
                         if v3:
-                            fd.write(crypto.aes_cbc_pkcs7(key, iv, self.buf.read(16)))
+                            fd.write(PGPussy.aes_cbc_pkcs7(key, iv, self.buf.read(16)))
                             length = self.buf.tell() - base
                         else:
-                            block = crypto.aes_cbc(key, iv, self.buf.read(16))
+                            block = PGPussy.aes_cbc(key, iv, self.buf.read(16))
                             length = self.buf.tell() - base
                             fd.write(block[: self.buf.ru8()])
 

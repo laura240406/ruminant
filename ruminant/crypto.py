@@ -263,121 +263,6 @@ else:
                 return bytes(res)
 
 
-def dmcrypt(cipher: str, key: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
-    cp = cipher.split("-")
-    iv: Callable[[int], bytes]
-    decrypt: Callable[[int, bytes], bytes]
-
-    match cp[2]:
-        case "plain64":
-
-            def iv(i: int) -> bytes:
-                return (i // 512).to_bytes(16, "little")
-
-        case _:
-            raise ValueError(f"Invalid IV in {cipher}")
-
-    match cp[:2]:
-        case "aes", "xts":
-
-            def gma(tweak: bytes) -> bytes:
-                itweak = int.from_bytes(tweak, "little")
-                carry = itweak >> 127
-                itweak <<= 1
-                if carry:
-                    itweak ^= 0x87
-                itweak &= (2**128) - 1
-                return itweak.to_bytes(16, "little")
-
-            def decrypt(offset: int, ciphertext: bytes) -> bytes:
-                assert offset % 16 == 0, "unaligned"
-                offset += base
-
-                try:
-                    assert offset % sector_size == 0
-
-                    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-                    plaintext = b""
-                    for i in range(0, len(ciphertext), sector_size):
-                        dec = Cipher(
-                            algorithms.AES(key),
-                            modes.XTS(iv((i + offset))),
-                        ).decryptor()
-                        plaintext += dec.update(ciphertext[i : i + sector_size]) + dec.finalize()
-
-                    return plaintext
-                except Exception:
-                    C1 = AES(key[: len(key) >> 1])
-                    C2 = AES(key[len(key) >> 1 :])
-
-                    plaintext = b""
-
-                    sector = -1
-                    T = b""
-                    for i in range(offset, offset + len(ciphertext), 16):
-                        c = ciphertext[i - offset : i - offset + 16]
-
-                        if i // sector_size != sector:
-                            sector = i // sector_size
-                            T = C2.encrypt(iv(i))
-
-                            for j in range(0, (i % sector_size) // 16):
-                                T = gma(T)
-
-                        c = bytes([x ^ y for x, y in zip(c, T)])
-                        c = C1.decrypt(c)
-                        c = bytes([x ^ y for x, y in zip(c, T)])
-                        T = gma(T)
-
-                        plaintext += c
-
-                    return plaintext
-
-        case "twofish", "xts":
-
-            def gma(tweak: bytes) -> bytes:
-                itweak = int.from_bytes(tweak, "little")
-                carry = itweak >> 127
-                itweak <<= 1
-                if carry:
-                    itweak ^= 0x87
-                itweak &= (2**128) - 1
-                return itweak.to_bytes(16, "little")
-
-            def decrypt(offset: int, ciphertext: bytes) -> bytes:
-                C1 = Twofish(key[: len(key) >> 1])
-                C2 = Twofish(key[len(key) >> 1 :])
-
-                plaintext = b""
-
-                sector = -1
-                T = b""
-                for i in range(offset, offset + len(ciphertext), 16):
-                    c = ciphertext[i - offset : i - offset + 16]
-
-                    if i // sector_size != sector:
-                        sector = i // sector_size
-                        T = C2.encrypt(iv(i))
-
-                        for j in range(0, (i % sector_size) // 16):
-                            T = gma(T)
-
-                    c = bytes([x ^ y for x, y in zip(c, T)])
-                    c = C1.decrypt(c)
-                    c = bytes([x ^ y for x, y in zip(c, T)])
-                    T = gma(T)
-
-                    plaintext += c
-
-                return plaintext
-
-        case _:
-            raise ValueError(f"Invalid cipher in {cipher}")
-
-    return decrypt
-
-
 class CryptoBuf(object):
     _buf_magic = True
 
@@ -423,682 +308,11 @@ class CryptoBuf(object):
         return getattr(self._file, name)
 
 
-def poly1305(msg: bytes, key: bytes) -> bytes:
-    P = (1 << 130) - 5
-
-    assert len(key) == 32, "invalid key length"
-
-    r_bytes = bytearray(key[0:16])
-    s_bytes = key[16:32]
-
-    r_bytes[3] &= 15
-    r_bytes[7] &= 15
-    r_bytes[11] &= 15
-    r_bytes[15] &= 15
-    r_bytes[4] &= 252
-    r_bytes[8] &= 252
-    r_bytes[12] &= 252
-
-    r = int.from_bytes(r_bytes, "little")
-    s = int.from_bytes(s_bytes, "little")
-
-    a = 0
-
-    for i in range(0, len(msg), 16):
-        block = msg[i : i + 16]
-        a = ((a + int.from_bytes(block, "little") + (1 << (8 * len(block)))) * r) % P
-
-    a += s
-    a %= 1 << 128
-
-    return a.to_bytes(16, "little")
-
-
-def rotl(a: int, b: int) -> int:
-    return ((a << b) & 0xffffffff) | (a >> (32 - b))
-
-
-def chacha_qr(x: list[int], a: int, b: int, c: int, d: int) -> None:
-    x[a] = (x[a] + x[b]) & 0xffffffff
-    x[d] ^= x[a]
-    x[d] = rotl(x[d], 16)
-    x[c] = (x[c] + x[d]) & 0xffffffff
-    x[b] ^= x[c]
-    x[b] = rotl(x[b], 12)
-    x[a] = (x[a] + x[b]) & 0xffffffff
-    x[d] ^= x[a]
-    x[d] = rotl(x[d], 8)
-    x[c] = (x[c] + x[d]) & 0xffffffff
-    x[b] ^= x[c]
-    x[b] = rotl(x[b], 7)
-
-
-def chacha_block(input_state: bytes) -> bytes:
-    x = []
-    for i in range(0, 64, 4):
-        x.append(int.from_bytes(input_state[i : i + 4], "little"))
-    y = list(x)
-
-    for _ in range(0, 20, 2):
-        chacha_qr(x, 0, 4, 8, 12)
-        chacha_qr(x, 1, 5, 9, 13)
-        chacha_qr(x, 2, 6, 10, 14)
-        chacha_qr(x, 3, 7, 11, 15)
-        chacha_qr(x, 0, 5, 10, 15)
-        chacha_qr(x, 1, 6, 11, 12)
-        chacha_qr(x, 2, 7, 8, 13)
-        chacha_qr(x, 3, 4, 9, 14)
-
-    x = [(x[i] + y[i]) & 0xffffffff for i in range(16)]
-    out = b""
-    for i in x:
-        out += i.to_bytes(4, "little")
-
-    return out
-
-
-def chacha20(msg: bytes, key: bytes, nonce: bytes, counter: int = 1) -> bytes:
-    assert len(key) == 32, "invalid key length"
-    assert len(nonce) in (8, 12), "invalid nonce length"
-
-    ks = b""
-
-    if len(nonce) == 8:
-        for i in range(counter, (len(msg) + 63) // 64 + counter):
-            ks += chacha_block(b"expand 32-byte k" + key + i.to_bytes(8, "little") + nonce)
-    else:
-        for i in range(counter, (len(msg) + 63) // 64 + counter):
-            ks += chacha_block(b"expand 32-byte k" + key + i.to_bytes(4, "little") + nonce)
-
-    return bytes([x ^ k for x, k in zip(msg, ks[: len(msg)])])
-
-
-def chacha20_poly1305(msg: bytes, key: bytes, nonce: bytes, tag: bytes, aad: bytes = b"") -> bytes:
-    assert len(tag) == 16, "invalid tag length"
-
-    try:
-        if native_mode:
-            raise NotImplementedError()
-
-        from Crypto.Cipher import ChaCha20_Poly1305
-
-        cipher = ChaCha20_Poly1305.new(key=key, nonce=nonce)
-        cipher.update(aad)
-        return cipher.decrypt_and_verify(msg, tag)
-    except (NotImplementedError, ModuleNotFoundError):
-        # lower throws asserts already
-        poly1305_key = chacha20(bytes(32), key, nonce, counter=0)
-
-        mac_data = b""
-        mac_data += aad
-        if len(mac_data) % 16 != 0:
-            mac_data += bytes(16 - len(mac_data) % 16)
-        mac_data += msg
-        if len(mac_data) % 16 != 0:
-            mac_data += bytes(16 - len(mac_data) % 16)
-        mac_data += len(aad).to_bytes(8, "little")
-        mac_data += len(msg).to_bytes(8, "little")
-
-        assert poly1305(mac_data, poly1305_key) == tag, "tag mismatch"
-
-        return chacha20(msg, key, nonce)
-
-
-def hkdf_extract(salt: bytes, ikm: bytes) -> bytes:
-    if salt is None or len(salt) == 0:
-        salt = bytes([0] * hashlib.sha256().digest_size)
-    return hmac.new(salt, ikm, hashlib.sha256).digest()
-
-
-def hkdf_expand(prk: bytes, info: bytes, length: int) -> bytes:
-    hash_len = hashlib.sha256().digest_size
-    assert length <= 255 * hash_len, "invalid length"
-
-    t = b""
-    okm = b""
-    n = math.ceil(length / hash_len)
-
-    for i in range(1, n + 1):
-        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
-        okm += t
-
-    return okm[:length]
-
-
-def hkdf_sha256(ikm: bytes, length: int, salt: bytes = b"", info: bytes = b"") -> bytes:
-    prk = hkdf_extract(salt, ikm)
-    return hkdf_expand(prk, info, length)
-
-
-def bech32_polymod(values: list[int]) -> int:
-    GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
-    chk = 1
-    for v in values:
-        b = chk >> 25
-        chk = (chk & 0x1ffffff) << 5 ^ v
-        for i in range(5):
-            chk ^= GEN[i] if ((b >> i) & 1) else 0
-    return chk
-
-
-def bech32_hrp_expand(s: str) -> list[int]:
-    return [ord(x) >> 5 for x in s] + [0] + [ord(x) & 31 for x in s]
-
-
-def bech32_verify_checksum(data: str) -> bool:
-    data = data.lower()
-    hrp = "1".join(data.split("1")[:-1])
-    data_list = [
-        {
-            "q": 0,
-            "p": 1,
-            "z": 2,
-            "r": 3,
-            "y": 4,
-            "9": 5,
-            "x": 6,
-            "8": 7,
-            "g": 8,
-            "f": 9,
-            "2": 10,
-            "t": 11,
-            "v": 12,
-            "d": 13,
-            "w": 14,
-            "0": 15,
-            "s": 16,
-            "3": 17,
-            "j": 18,
-            "n": 19,
-            "5": 20,
-            "4": 21,
-            "k": 22,
-            "h": 23,
-            "c": 24,
-            "e": 25,
-            "6": 26,
-            "m": 27,
-            "u": 28,
-            "a": 29,
-            "7": 30,
-            "l": 31,
-        }.get(x, 0)
-        for x in data.split("1")[-1]
-    ]
-
-    return bech32_polymod(bech32_hrp_expand(hrp) + data_list) == 1
-
-
-def bech32_create_checksum(hrp: str, data: list[int], xor: int = 1) -> list[int]:
-    values = bech32_hrp_expand(hrp) + data
-    polymod = bech32_polymod(values + [0, 0, 0, 0, 0, 0]) ^ xor
-    return [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
-
-
-def bech32_convertbits(data: list[int] | bytes, frombits: int, tobits: int, pad: bool = True) -> list[int]:
-    acc = 0
-    bits = 0
-    ret = []
-    maxv = (1 << tobits) - 1
-    for value in data:
-        acc = (acc << frombits) | value
-        bits += frombits
-        while bits >= tobits:
-            bits -= tobits
-            ret.append((acc >> bits) & maxv)
-    if pad:
-        if bits:
-            ret.append((acc << (tobits - bits)) & maxv)
-    return ret
-
-
-def encode_segwit_address(hrp: str, witness_version: int, witness_program: bytes, xor: int) -> str:
-    prog_words = bech32_convertbits(witness_program, 8, 5)
-    data_words = [witness_version] + prog_words
-    combined = data_words + bech32_create_checksum(hrp, data_words, xor)
-    charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-    return hrp + "1" + "".join([charset[d] for d in combined])
-
-
-def cashaddr_encode(hash_bytes: bytes, addr_type: int, prefix: str) -> str:
-    charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-    hash_size_codes = {
-        20: 0,
-        24: 1,
-        28: 2,
-        32: 3,
-        40: 4,
-        48: 5,
-        56: 6,
-        64: 7,
-    }
-
-    if not isinstance(hash_bytes, (bytes, bytearray)):
-        raise TypeError("hash_bytes must be bytes")
-    if addr_type not in (0, 1):
-        raise ValueError("addr_type must be 0 (P2PKH) or 1 (P2SH)")
-    if len(hash_bytes) not in hash_size_codes:
-        raise ValueError(f"Unsupported hash length {len(hash_bytes)}; expected one of {sorted(hash_size_codes)}")
-    if not prefix or prefix.lower() != prefix:
-        raise ValueError("prefix must be a non-empty lowercase string")
-
-    version_byte = (addr_type << 3) | hash_size_codes[len(hash_bytes)]
-    payload_5bit = bech32_convertbits(bytes([version_byte]) + bytes(hash_bytes), 8, 5, pad=True)
-
-    checksum_input = [ord(ch) & 0x1F for ch in prefix] + [0] + payload_5bit + [0] * 8
-    c = 1
-    for d in checksum_input:
-        c0 = c >> 35
-        c = ((c & 0x07ffffffff) << 5) ^ d
-        if c0 & 0x01:
-            c ^= 0x98f2bc8e61
-        if c0 & 0x02:
-            c ^= 0x79b76d99e2
-        if c0 & 0x04:
-            c ^= 0xf33e5fb3c4
-        if c0 & 0x08:
-            c ^= 0xae2eabe2a8
-        if c0 & 0x10:
-            c ^= 0x1e4f43e470
-    polymod = c ^ 1
-
-    checksum_5bit = [(polymod >> (5 * (7 - i))) & 0x1f for i in range(8)]
-    encoded = "".join(charset[v] for v in (payload_5bit + checksum_5bit))
-    return f"{prefix}:{encoded}"
-
-
-def curve25519(base: bytes, scalar: bytes) -> bytes:
-    P = 2**255 - 19
-
-    assert len(base) == 32, "invalid base point length"
-    assert len(scalar) == 32, "invalid scalar length"
-
-    def point_add(point_n: tuple[int, int], point_m: tuple[int, int], point_diff: tuple[int, int]):
-        (xn, zn) = point_n
-        (xm, zm) = point_m
-        (x_diff, z_diff) = point_diff
-        x = (z_diff << 2) * (xm * xn - zm * zn) ** 2
-        z = (x_diff << 2) * (xm * zn - zm * xn) ** 2
-        return x % P, z % P
-
-    def point_double(point_n: tuple[int, int]) -> tuple[int, int]:
-        (xn, zn) = point_n
-        xn2 = xn**2
-        zn2 = zn**2
-        x = (xn2 - zn2) ** 2
-        xzn = xn * zn
-        z = 4 * xzn * (xn2 + 486662 * xzn + zn2)
-        return x % P, z % P
-
-    def const_time_swap(a: Any, b: Any, swap: bool) -> Any:
-        """Swap two values in constant time"""
-        index = int(swap) * 2
-        temp = (a, b, b, a)
-        return temp[index : index + 2]
-
-    def _curve25519(base: int, n: int) -> int:
-        """Raise the point base to the power n"""
-        zero = (1, 0)
-        one = (base, 1)
-        mP, m1P = zero, one
-
-        for i in reversed(range(256)):
-            bit = bool(n & (1 << i))
-            mP, m1P = const_time_swap(mP, m1P, bit)
-            mP, m1P = point_double(mP), point_add(mP, m1P, one)
-            mP, m1P = const_time_swap(mP, m1P, bit)
-
-        x, z = mP
-        inv_z = pow(z, P - 2, P)
-        return (x * inv_z) % P
-
-    return _curve25519(
-        int.from_bytes(base, "little"), int.from_bytes(scalar, "little") & ~7 & ~(128 << 8 * 31) | (64 << 8 * 31)
-    ).to_bytes(32, "little")
-
-
-def argon2_compress(X, Y):
-    R = bytes([x ^ y for x, y in zip(X, Y)])
-    Q = []
-    Z = [None] * 64
-    for i in range(0, 64, 8):
-        Q.extend(
-            argon2_p((
-                R[i * 16 : (i + 1) * 16],
-                R[(i + 1) * 16 : (i + 2) * 16],
-                R[(i + 2) * 16 : (i + 3) * 16],
-                R[(i + 3) * 16 : (i + 4) * 16],
-                R[(i + 4) * 16 : (i + 5) * 16],
-                R[(i + 5) * 16 : (i + 6) * 16],
-                R[(i + 6) * 16 : (i + 7) * 16],
-                R[(i + 7) * 16 : (i + 8) * 16],
-            ))
-        )
-    for i in range(0, 8):
-        out = argon2_p((
-            Q[i],
-            Q[i + 8],
-            Q[i + 16],
-            Q[i + 24],
-            Q[i + 32],
-            Q[i + 40],
-            Q[i + 48],
-            Q[i + 56],
-        ))
-        for j in range(0, 8):
-            Z[i + j * 8] = out[j]
-    return bytes([x ^ y for x, y in zip(b"".join(Z), R)])
-
-
-def argon2_p(S):
-    v = [None] * 16
-    for i in range(0, 8):
-        v[2 * i] = int.from_bytes(S[i][:8], "little")
-        v[2 * i + 1] = int.from_bytes(S[i][8:16], "little")
-    argon2_g(v, 0, 4, 8, 12)
-    argon2_g(v, 1, 5, 9, 13)
-    argon2_g(v, 2, 6, 10, 14)
-    argon2_g(v, 3, 7, 11, 15)
-    argon2_g(v, 0, 5, 10, 15)
-    argon2_g(v, 1, 6, 11, 12)
-    argon2_g(v, 2, 7, 8, 13)
-    argon2_g(v, 3, 4, 9, 14)
-    return [v[2 * i].to_bytes(8, "little") + v[2 * i + 1].to_bytes(8, "little") for i in range(0, 8)]
-
-
-def argon2_g(s, a, b, c, d):
-    sa, sb, sc, sd = s[a], s[b], s[c], s[d]
-    sa = (sa + sb + 2 * (sa & 0xffffffff) * (sb & 0xffffffff)) & 0xffffffffffffffff
-    tmp = sd ^ sa
-    sd = (tmp >> 32) | ((tmp & 0xffffffff) << 32)
-    sc = (sc + sd + 2 * (sc & 0xffffffff) * (sd & 0xffffffff)) & 0xffffffffffffffff
-    tmp = sb ^ sc
-    sb = (tmp >> 24) | ((tmp & 0xffffFF) << 40)
-    sa = (sa + sb + 2 * (sa & 0xffffffff) * (sb & 0xffffffff)) & 0xffffffffffffffff
-    tmp = sd ^ sa
-    sd = (tmp >> 16) | ((tmp & 0xffff) << 48)
-    sc = (sc + sd + 2 * (sc & 0xffffffff) * (sd & 0xffffffff)) & 0xffffffffffffffff
-    tmp = sb ^ sc
-    sb = (tmp >> 63) | ((tmp << 1) & 0xffffffffffffffff)
-    s[a], s[b], s[c], s[d] = sa, sb, sc, sd
-
-
-def argon2_hp(X, hash_len):
-    tag_bytes = hash_len.to_bytes(4, "little")
-    if hash_len <= 64:
-        return hashlib.blake2b(tag_bytes + X, digest_size=hash_len).digest()
-    buf = b""
-    V = hashlib.blake2b(tag_bytes + X).digest()
-    buf += V[:32]
-    i = hash_len - 32
-    while i > 64:
-        V = hashlib.blake2b(V).digest()
-        buf += V[:32]
-        i -= 32
-    buf += hashlib.blake2b(V, digest_size=i).digest()
-    return buf
-
-
-def argon2_fill(
-    B,
-    t,
-    segment,
-    i,
-    typ,
-    segment_length,
-    H0,
-    q,
-    parallelism,
-    mp,
-    iterations,
-    version,
-):
-    ct = (typ == 1) or (typ == 2 and t == 0 and segment <= 1)
-    if ct:
-        pr = []
-        counter = 0
-        while len(pr) < segment_length:
-            counter += 1
-            input_block = (
-                t.to_bytes(8, "little")
-                + i.to_bytes(8, "little")
-                + segment.to_bytes(8, "little")
-                + mp.to_bytes(8, "little")
-                + iterations.to_bytes(8, "little")
-                + typ.to_bytes(8, "little")
-                + counter.to_bytes(8, "little")
-                + bytes(968)
-            )
-            address_block = argon2_compress(
-                bytes(1024),
-                argon2_compress(bytes(1024), input_block),
-            )
-            for addr_i in range(0, 1024, 8):
-                pr.append((
-                    int.from_bytes(address_block[addr_i : addr_i + 4], "little"),
-                    int.from_bytes(address_block[addr_i + 4 : addr_i + 8], "little"),
-                ))
-
-    for index in range(0, segment_length):
-        j = segment * segment_length + index
-        if t == 0 and j < 2:
-            B[i][j] = argon2_hp(H0 + j.to_bytes(4, "little") + i.to_bytes(4, "little"), 1024)
-            continue
-
-        if ct:
-            J1, J2 = pr[index]
-        else:
-            prev_block = B[i][(j - 1) % q]
-            J1 = int.from_bytes(prev_block[:4], "little")
-            J2 = int.from_bytes(prev_block[4:8], "little")
-
-        i_prime = i if t == 0 and segment == 0 else J2 % parallelism
-
-        if t == 0:
-            if segment == 0 or i == i_prime:
-                ref_area_size = j - 1
-            elif index == 0:
-                ref_area_size = segment * segment_length - 1
-            else:
-                ref_area_size = segment * segment_length
-        elif i == i_prime:
-            ref_area_size = q - segment_length + index - 1
-        elif index == 0:
-            ref_area_size = q - segment_length - 1
-        else:
-            ref_area_size = q - segment_length
-
-        rel_pos = (J1**2) >> 32
-        rel_pos = ref_area_size - 1 - ((ref_area_size * rel_pos) >> 32)
-        start_pos = 0
-
-        if t != 0 and segment != 3:
-            start_pos = (segment + 1) * segment_length
-        j_prime = (start_pos + rel_pos) % q
-
-        new_block = argon2_compress(B[i][(j - 1) % q], B[i_prime][j_prime])
-        if t != 0 and version == 0x13:
-            new_block = bytes([x ^ y for x, y in zip(B[i][j], new_block)])
-        B[i][j] = new_block
-
-    return B[i][segment * segment_length : (segment + 1) * segment_length]
-
-
 has_native_argon2 = True
 try:
     import argon2 as _argon2
 except ImportError:
     has_native_argon2 = False
-
-
-def argon2(
-    secret: bytes, salt: bytes, iterations: int, memory: int, parallelism: int, hash_len: int, typ: str, version: int = 0x13
-) -> bytes:
-    if not has_native_argon2 or native_mode:
-        ityp = {
-            "d": 0,
-            "i": 1,
-            "id": 2,
-        }.get(typ, 0)
-
-        H0 = hashlib.blake2b(
-            parallelism.to_bytes(4, "little")
-            + hash_len.to_bytes(4, "little")
-            + memory.to_bytes(4, "little")
-            + iterations.to_bytes(4, "little")
-            + version.to_bytes(4, "little")
-            + ityp.to_bytes(4, "little")
-            + len(secret).to_bytes(4, "little")
-            + secret
-            + len(salt).to_bytes(4, "little")
-            + salt
-            + bytes(4)
-            + bytes(4)
-        ).digest()
-
-        mp = (memory // (4 * parallelism)) * (4 * parallelism)
-        q = mp // parallelism
-        segment_length = q // 4
-
-        B = [[None] * q for _ in range(0, parallelism)]
-
-        for t in range(0, iterations):
-            for segment in range(0, 4):
-                for i in range(0, parallelism):
-                    argon2_fill(
-                        B,
-                        t,
-                        segment,
-                        i,
-                        ityp,
-                        segment_length,
-                        H0,
-                        q,
-                        parallelism,
-                        mp,
-                        iterations,
-                        version,
-                    )
-
-        BSUM = bytes(1024)
-        for i in range(0, parallelism):
-            BSUM = bytes([x ^ y for x, y in zip(BSUM, cast(bytes, B[i][q - 1]))])
-
-        return argon2_hp(BSUM, hash_len)
-
-    return _argon2.low_level.hash_secret_raw(
-        secret,
-        salt,
-        iterations,
-        memory,
-        parallelism,
-        hash_len,
-        {
-            "i": _argon2.low_level.Type.I,
-            "d": _argon2.low_level.Type.D,
-            "id": _argon2.low_level.Type.ID,
-        }.get(typ, _argon2.low_level.Type.I),
-        version,
-    )
-
-
-def aes_cbc(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
-    assert len(iv) == 16, "invalid IV length"
-
-    f = AES(key).decrypt if decrypt else AES(key).encrypt
-
-    output_text = b""
-    input_text = iv + input_text
-
-    if decrypt:
-        for i in range(16, len(input_text), 16):
-            output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
-    else:
-        for i in range(16, len(input_text), 16):
-            output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
-
-    return output_text
-
-
-def aes_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
-    output_text = aes_cbc(key, iv, input_text, decrypt)
-
-    padding = output_text[-1]
-    assert padding > 0 and padding <= 16, "invalid padding"
-
-    for i in range(0, padding):
-        assert output_text[-1 - i] == padding
-
-    return output_text[:-padding]
-
-
-def ripemd160_rotl(value: int, bits: int) -> int:
-    return ((value << bits) | (value >> (32 - bits))) & 0xffffffff
-
-
-def ripemd160_mix(round_idx: int, x: int, y: int, z: int) -> int:
-    if round_idx == 0:
-        return x ^ y ^ z
-    if round_idx == 1:
-        return (x & y) | (~x & z)
-    if round_idx == 2:
-        return (x | ~y) ^ z
-    if round_idx == 3:
-        return (x & z) | (y & ~z)
-    return x ^ (y | ~z)
-
-
-def ripemd160(data: bytes) -> bytes:
-    state = (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
-    padded = data + b"\x80" + b"\x00" * ((55 - len(data)) % 64) + (len(data) * 8).to_bytes(8, "little")
-
-    for offset in range(0, len(padded), 64):
-        block = padded[offset : offset + 64]
-        words = [int.from_bytes(block[i : i + 4], "little") for i in range(0, 64, 4)]
-        la, lb, lc, ld, le = state
-        ra, rb, rc, rd, re = state
-
-        for step in range(80):
-            round_idx = step // 16
-            lt = (
-                ripemd160_rotl(
-                    (
-                        la
-                        + ripemd160_mix(round_idx, lb, lc, ld)
-                        + words[constants.RIPEMD160_LEFT_IDX[step]]
-                        + constants.RIPEMD160_LEFT_K[round_idx]
-                    )
-                    & 0xffffffff,
-                    constants.RIPEMD160_LEFT_SHIFT[step],
-                )
-                + le
-            ) & 0xffffffff
-            la, lb, lc, ld, le = le, lt, lb, ripemd160_rotl(lc, 10), ld
-
-            rt = (
-                ripemd160_rotl(
-                    (
-                        ra
-                        + ripemd160_mix(4 - round_idx, rb, rc, rd)
-                        + words[constants.RIPEMD160_RIGHT_IDX[step]]
-                        + constants.RIPEMD160_RIGHT_K[round_idx]
-                    )
-                    & 0xffffffff,
-                    constants.RIPEMD160_RIGHT_SHIFT[step],
-                )
-                + re
-            ) & 0xffffffff
-            ra, rb, rc, rd, re = re, rt, rb, ripemd160_rotl(rc, 10), rd
-
-        state = (
-            (state[1] + lc + rd) & 0xffffffff,
-            (state[2] + ld + re) & 0xffffffff,
-            (state[3] + le + ra) & 0xffffffff,
-            (state[4] + la + rb) & 0xffffffff,
-            (state[0] + lb + rc) & 0xffffffff,
-        )
-
-    return b"".join(word.to_bytes(4, "little") for word in state)
 
 
 if TYPE_CHECKING:
@@ -1295,55 +509,845 @@ else:
         )
 
 
-def twofish_cbc(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
-    assert len(iv) == 16, "invalid IV length"
+class PGPussy:
+    @staticmethod
+    def dmcrypt(cipher: str, key: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
+        cp = cipher.split("-")
+        iv: Callable[[int], bytes]
+        decrypt: Callable[[int, bytes], bytes]
 
-    f = Twofish(key).decrypt if decrypt else Twofish(key).encrypt
+        match cp[2]:
+            case "plain64":
 
-    output_text = b""
-    input_text = iv + input_text
+                def iv(i: int) -> bytes:
+                    return (i // 512).to_bytes(16, "little")
 
-    if decrypt:
-        for i in range(16, len(input_text), 16):
-            output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
-    else:
-        for i in range(16, len(input_text), 16):
-            output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+            case _:
+                raise ValueError(f"Invalid IV in {cipher}")
 
-    return output_text
+        match cp[:2]:
+            case "aes", "xts":
 
+                def gma(tweak: bytes) -> bytes:
+                    itweak = int.from_bytes(tweak, "little")
+                    carry = itweak >> 127
+                    itweak <<= 1
+                    if carry:
+                        itweak ^= 0x87
+                    itweak &= (2**128) - 1
+                    return itweak.to_bytes(16, "little")
 
-def twofish_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
-    output_text = twofish_cbc(key, iv, input_text, decrypt)
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % 16 == 0, "unaligned"
+                    offset += base
 
-    padding = output_text[-1]
-    assert padding > 0 and padding <= 16, "invalid padding"
+                    try:
+                        assert offset % sector_size == 0
 
-    for i in range(0, padding):
-        assert output_text[-1 - i] == padding
+                        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    return output_text[:-padding]
+                        plaintext = b""
+                        for i in range(0, len(ciphertext), sector_size):
+                            dec = Cipher(
+                                algorithms.AES(key),
+                                modes.XTS(iv((i + offset))),
+                            ).decryptor()
+                            plaintext += dec.update(ciphertext[i : i + sector_size]) + dec.finalize()
 
+                        return plaintext
+                    except Exception:
+                        C1 = AES(key[: len(key) >> 1])
+                        C2 = AES(key[len(key) >> 1 :])
 
-def af_merge(split_key: bytes, stripes: int, key_size: int, hash_name: str) -> bytes:
-    # found out about this fancy thing today
-    view = memoryview(split_key).cast("B")
-    expected_len = key_size * stripes
-    if len(view) != expected_len:
-        raise ValueError(f"split_key length must be {expected_len}, got {len(view)}")
+                        plaintext = b""
 
-    digest_size = hashlib.new(hash_name).digest_size
-    if digest_size <= 0:
-        raise ValueError(f"hash algorithm {hash_name!r} has no fixed digest size")
+                        sector = -1
+                        T = b""
+                        for i in range(offset, offset + len(ciphertext), 16):
+                            c = ciphertext[i - offset : i - offset + 16]
 
-    buf = bytes(key_size)
-    for s in range(stripes - 1):
-        stripe = view[s * key_size : (s + 1) * key_size]
-        xored = (int.from_bytes(stripe, "big") ^ int.from_bytes(buf, "big")).to_bytes(key_size, "big")
-        buf = b"".join(
-            hashlib.new(hash_name, (i // digest_size).to_bytes(4, "big") + xored[i : i + digest_size]).digest()[: key_size - i]
-            for i in range(0, key_size, digest_size)
+                            if i // sector_size != sector:
+                                sector = i // sector_size
+                                T = C2.encrypt(iv(i))
+
+                                for j in range(0, (i % sector_size) // 16):
+                                    T = gma(T)
+
+                            c = bytes([x ^ y for x, y in zip(c, T)])
+                            c = C1.decrypt(c)
+                            c = bytes([x ^ y for x, y in zip(c, T)])
+                            T = gma(T)
+
+                            plaintext += c
+
+                        return plaintext
+
+            case "twofish", "xts":
+
+                def gma(tweak: bytes) -> bytes:
+                    itweak = int.from_bytes(tweak, "little")
+                    carry = itweak >> 127
+                    itweak <<= 1
+                    if carry:
+                        itweak ^= 0x87
+                    itweak &= (2**128) - 1
+                    return itweak.to_bytes(16, "little")
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    C1 = Twofish(key[: len(key) >> 1])
+                    C2 = Twofish(key[len(key) >> 1 :])
+
+                    plaintext = b""
+
+                    sector = -1
+                    T = b""
+                    for i in range(offset, offset + len(ciphertext), 16):
+                        c = ciphertext[i - offset : i - offset + 16]
+
+                        if i // sector_size != sector:
+                            sector = i // sector_size
+                            T = C2.encrypt(iv(i))
+
+                            for j in range(0, (i % sector_size) // 16):
+                                T = gma(T)
+
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        c = C1.decrypt(c)
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        T = gma(T)
+
+                        plaintext += c
+
+                    return plaintext
+
+            case _:
+                raise ValueError(f"Invalid cipher in {cipher}")
+
+        return decrypt
+
+    @staticmethod
+    def poly1305(msg: bytes, key: bytes) -> bytes:
+        P = (1 << 130) - 5
+
+        assert len(key) == 32, "invalid key length"
+
+        r_bytes = bytearray(key[0:16])
+        s_bytes = key[16:32]
+
+        r_bytes[3] &= 15
+        r_bytes[7] &= 15
+        r_bytes[11] &= 15
+        r_bytes[15] &= 15
+        r_bytes[4] &= 252
+        r_bytes[8] &= 252
+        r_bytes[12] &= 252
+
+        r = int.from_bytes(r_bytes, "little")
+        s = int.from_bytes(s_bytes, "little")
+
+        a = 0
+
+        for i in range(0, len(msg), 16):
+            block = msg[i : i + 16]
+            a = ((a + int.from_bytes(block, "little") + (1 << (8 * len(block)))) * r) % P
+
+        a += s
+        a %= 1 << 128
+
+        return a.to_bytes(16, "little")
+
+    @staticmethod
+    def rotl(a: int, b: int) -> int:
+        return ((a << b) & 0xffffffff) | (a >> (32 - b))
+
+    @staticmethod
+    def chacha_qr(x: list[int], a: int, b: int, c: int, d: int) -> None:
+        x[a] = (x[a] + x[b]) & 0xffffffff
+        x[d] ^= x[a]
+        x[d] = PGPussy.rotl(x[d], 16)
+        x[c] = (x[c] + x[d]) & 0xffffffff
+        x[b] ^= x[c]
+        x[b] = PGPussy.rotl(x[b], 12)
+        x[a] = (x[a] + x[b]) & 0xffffffff
+        x[d] ^= x[a]
+        x[d] = PGPussy.rotl(x[d], 8)
+        x[c] = (x[c] + x[d]) & 0xffffffff
+        x[b] ^= x[c]
+        x[b] = PGPussy.rotl(x[b], 7)
+
+    @staticmethod
+    def chacha_block(input_state: bytes) -> bytes:
+        x = []
+        for i in range(0, 64, 4):
+            x.append(int.from_bytes(input_state[i : i + 4], "little"))
+        y = list(x)
+
+        for _ in range(0, 20, 2):
+            PGPussy.chacha_qr(x, 0, 4, 8, 12)
+            PGPussy.chacha_qr(x, 1, 5, 9, 13)
+            PGPussy.chacha_qr(x, 2, 6, 10, 14)
+            PGPussy.chacha_qr(x, 3, 7, 11, 15)
+            PGPussy.chacha_qr(x, 0, 5, 10, 15)
+            PGPussy.chacha_qr(x, 1, 6, 11, 12)
+            PGPussy.chacha_qr(x, 2, 7, 8, 13)
+            PGPussy.chacha_qr(x, 3, 4, 9, 14)
+
+        x = [(x[i] + y[i]) & 0xffffffff for i in range(16)]
+        out = b""
+        for i in x:
+            out += i.to_bytes(4, "little")
+
+        return out
+
+    @staticmethod
+    def chacha20(msg: bytes, key: bytes, nonce: bytes, counter: int = 1) -> bytes:
+        assert len(key) == 32, "invalid key length"
+        assert len(nonce) in (8, 12), "invalid nonce length"
+
+        ks = b""
+
+        if len(nonce) == 8:
+            for i in range(counter, (len(msg) + 63) // 64 + counter):
+                ks += PGPussy.chacha_block(b"expand 32-byte k" + key + i.to_bytes(8, "little") + nonce)
+        else:
+            for i in range(counter, (len(msg) + 63) // 64 + counter):
+                ks += PGPussy.chacha_block(b"expand 32-byte k" + key + i.to_bytes(4, "little") + nonce)
+
+        return bytes([x ^ k for x, k in zip(msg, ks[: len(msg)])])
+
+    @staticmethod
+    def chacha20_poly1305(msg: bytes, key: bytes, nonce: bytes, tag: bytes, aad: bytes = b"") -> bytes:
+        assert len(tag) == 16, "invalid tag length"
+
+        try:
+            if native_mode:
+                raise NotImplementedError()
+
+            from Crypto.Cipher import ChaCha20_Poly1305
+
+            cipher = ChaCha20_Poly1305.new(key=key, nonce=nonce)
+            cipher.update(aad)
+            return cipher.decrypt_and_verify(msg, tag)
+        except (NotImplementedError, ModuleNotFoundError):
+            # lower throws asserts already
+            poly1305_key = PGPussy.chacha20(bytes(32), key, nonce, counter=0)
+
+            mac_data = b""
+            mac_data += aad
+            if len(mac_data) % 16 != 0:
+                mac_data += bytes(16 - len(mac_data) % 16)
+            mac_data += msg
+            if len(mac_data) % 16 != 0:
+                mac_data += bytes(16 - len(mac_data) % 16)
+            mac_data += len(aad).to_bytes(8, "little")
+            mac_data += len(msg).to_bytes(8, "little")
+
+            assert PGPussy.poly1305(mac_data, poly1305_key) == tag, "tag mismatch"
+
+            return PGPussy.chacha20(msg, key, nonce)
+
+    @staticmethod
+    def hkdf_extract(salt: bytes, ikm: bytes) -> bytes:
+        if salt is None or len(salt) == 0:
+            salt = bytes([0] * hashlib.sha256().digest_size)
+        return hmac.new(salt, ikm, hashlib.sha256).digest()
+
+    @staticmethod
+    def hkdf_expand(prk: bytes, info: bytes, length: int) -> bytes:
+        hash_len = hashlib.sha256().digest_size
+        assert length <= 255 * hash_len, "invalid length"
+
+        t = b""
+        okm = b""
+        n = math.ceil(length / hash_len)
+
+        for i in range(1, n + 1):
+            t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
+            okm += t
+
+        return okm[:length]
+
+    @staticmethod
+    def hkdf_sha256(ikm: bytes, length: int, salt: bytes = b"", info: bytes = b"") -> bytes:
+        prk = PGPussy.hkdf_extract(salt, ikm)
+        return PGPussy.hkdf_expand(prk, info, length)
+
+    @staticmethod
+    def bech32_polymod(values: list[int]) -> int:
+        GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+        chk = 1
+        for v in values:
+            b = chk >> 25
+            chk = (chk & 0x1ffffff) << 5 ^ v
+            for i in range(5):
+                chk ^= GEN[i] if ((b >> i) & 1) else 0
+        return chk
+
+    @staticmethod
+    def bech32_hrp_expand(s: str) -> list[int]:
+        return [ord(x) >> 5 for x in s] + [0] + [ord(x) & 31 for x in s]
+
+    @staticmethod
+    def bech32_verify_checksum(data: str) -> bool:
+        data = data.lower()
+        hrp = "1".join(data.split("1")[:-1])
+        data_list = [
+            {
+                "q": 0,
+                "p": 1,
+                "z": 2,
+                "r": 3,
+                "y": 4,
+                "9": 5,
+                "x": 6,
+                "8": 7,
+                "g": 8,
+                "f": 9,
+                "2": 10,
+                "t": 11,
+                "v": 12,
+                "d": 13,
+                "w": 14,
+                "0": 15,
+                "s": 16,
+                "3": 17,
+                "j": 18,
+                "n": 19,
+                "5": 20,
+                "4": 21,
+                "k": 22,
+                "h": 23,
+                "c": 24,
+                "e": 25,
+                "6": 26,
+                "m": 27,
+                "u": 28,
+                "a": 29,
+                "7": 30,
+                "l": 31,
+            }.get(x, 0)
+            for x in data.split("1")[-1]
+        ]
+
+        return PGPussy.bech32_polymod(PGPussy.bech32_hrp_expand(hrp) + data_list) == 1
+
+    @staticmethod
+    def bech32_create_checksum(hrp: str, data: list[int], xor: int = 1) -> list[int]:
+        values = PGPussy.bech32_hrp_expand(hrp) + data
+        polymod = PGPussy.bech32_polymod(values + [0, 0, 0, 0, 0, 0]) ^ xor
+        return [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+
+    @staticmethod
+    def bech32_convertbits(data: list[int] | bytes, frombits: int, tobits: int, pad: bool = True) -> list[int]:
+        acc = 0
+        bits = 0
+        ret = []
+        maxv = (1 << tobits) - 1
+        for value in data:
+            acc = (acc << frombits) | value
+            bits += frombits
+            while bits >= tobits:
+                bits -= tobits
+                ret.append((acc >> bits) & maxv)
+        if pad:
+            if bits:
+                ret.append((acc << (tobits - bits)) & maxv)
+        return ret
+
+    @staticmethod
+    def encode_segwit_address(hrp: str, witness_version: int, witness_program: bytes, xor: int) -> str:
+        prog_words = PGPussy.bech32_convertbits(witness_program, 8, 5)
+        data_words = [witness_version] + prog_words
+        combined = data_words + PGPussy.bech32_create_checksum(hrp, data_words, xor)
+        charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+        return hrp + "1" + "".join([charset[d] for d in combined])
+
+    @staticmethod
+    def cashaddr_encode(hash_bytes: bytes, addr_type: int, prefix: str) -> str:
+        charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+        hash_size_codes = {
+            20: 0,
+            24: 1,
+            28: 2,
+            32: 3,
+            40: 4,
+            48: 5,
+            56: 6,
+            64: 7,
+        }
+
+        if not isinstance(hash_bytes, (bytes, bytearray)):
+            raise TypeError("hash_bytes must be bytes")
+        if addr_type not in (0, 1):
+            raise ValueError("addr_type must be 0 (P2PKH) or 1 (P2SH)")
+        if len(hash_bytes) not in hash_size_codes:
+            raise ValueError(f"Unsupported hash length {len(hash_bytes)}; expected one of {sorted(hash_size_codes)}")
+        if not prefix or prefix.lower() != prefix:
+            raise ValueError("prefix must be a non-empty lowercase string")
+
+        version_byte = (addr_type << 3) | hash_size_codes[len(hash_bytes)]
+        payload_5bit = PGPussy.bech32_convertbits(bytes([version_byte]) + bytes(hash_bytes), 8, 5, pad=True)
+
+        checksum_input = [ord(ch) & 0x1F for ch in prefix] + [0] + payload_5bit + [0] * 8
+        c = 1
+        for d in checksum_input:
+            c0 = c >> 35
+            c = ((c & 0x07ffffffff) << 5) ^ d
+            if c0 & 0x01:
+                c ^= 0x98f2bc8e61
+            if c0 & 0x02:
+                c ^= 0x79b76d99e2
+            if c0 & 0x04:
+                c ^= 0xf33e5fb3c4
+            if c0 & 0x08:
+                c ^= 0xae2eabe2a8
+            if c0 & 0x10:
+                c ^= 0x1e4f43e470
+        polymod = c ^ 1
+
+        checksum_5bit = [(polymod >> (5 * (7 - i))) & 0x1f for i in range(8)]
+        encoded = "".join(charset[v] for v in (payload_5bit + checksum_5bit))
+        return f"{prefix}:{encoded}"
+
+    @staticmethod
+    def curve25519(base: bytes, scalar: bytes) -> bytes:
+        P = 2**255 - 19
+
+        assert len(base) == 32, "invalid base point length"
+        assert len(scalar) == 32, "invalid scalar length"
+
+        def point_add(point_n: tuple[int, int], point_m: tuple[int, int], point_diff: tuple[int, int]):
+            (xn, zn) = point_n
+            (xm, zm) = point_m
+            (x_diff, z_diff) = point_diff
+            x = (z_diff << 2) * (xm * xn - zm * zn) ** 2
+            z = (x_diff << 2) * (xm * zn - zm * xn) ** 2
+            return x % P, z % P
+
+        def point_double(point_n: tuple[int, int]) -> tuple[int, int]:
+            (xn, zn) = point_n
+            xn2 = xn**2
+            zn2 = zn**2
+            x = (xn2 - zn2) ** 2
+            xzn = xn * zn
+            z = 4 * xzn * (xn2 + 486662 * xzn + zn2)
+            return x % P, z % P
+
+        def const_time_swap(a: Any, b: Any, swap: bool) -> Any:
+            """Swap two values in constant time"""
+            index = int(swap) * 2
+            temp = (a, b, b, a)
+            return temp[index : index + 2]
+
+        def _curve25519(base: int, n: int) -> int:
+            """Raise the point base to the power n"""
+            zero = (1, 0)
+            one = (base, 1)
+            mP, m1P = zero, one
+
+            for i in reversed(range(256)):
+                bit = bool(n & (1 << i))
+                mP, m1P = const_time_swap(mP, m1P, bit)
+                mP, m1P = point_double(mP), point_add(mP, m1P, one)
+                mP, m1P = const_time_swap(mP, m1P, bit)
+
+            x, z = mP
+            inv_z = pow(z, P - 2, P)
+            return (x * inv_z) % P
+
+        return _curve25519(
+            int.from_bytes(base, "little"), int.from_bytes(scalar, "little") & ~7 & ~(128 << 8 * 31) | (64 << 8 * 31)
+        ).to_bytes(32, "little")
+
+    @staticmethod
+    def argon2_compress(X, Y):
+        R = bytes([x ^ y for x, y in zip(X, Y)])
+        Q = []
+        Z = [None] * 64
+        for i in range(0, 64, 8):
+            Q.extend(
+                PGPussy.argon2_p((
+                    R[i * 16 : (i + 1) * 16],
+                    R[(i + 1) * 16 : (i + 2) * 16],
+                    R[(i + 2) * 16 : (i + 3) * 16],
+                    R[(i + 3) * 16 : (i + 4) * 16],
+                    R[(i + 4) * 16 : (i + 5) * 16],
+                    R[(i + 5) * 16 : (i + 6) * 16],
+                    R[(i + 6) * 16 : (i + 7) * 16],
+                    R[(i + 7) * 16 : (i + 8) * 16],
+                ))
+            )
+        for i in range(0, 8):
+            out = PGPussy.argon2_p((
+                Q[i],
+                Q[i + 8],
+                Q[i + 16],
+                Q[i + 24],
+                Q[i + 32],
+                Q[i + 40],
+                Q[i + 48],
+                Q[i + 56],
+            ))
+            for j in range(0, 8):
+                Z[i + j * 8] = out[j]
+        return bytes([x ^ y for x, y in zip(b"".join(Z), R)])
+
+    @staticmethod
+    def argon2_p(S):
+        v = [None] * 16
+        for i in range(0, 8):
+            v[2 * i] = int.from_bytes(S[i][:8], "little")
+            v[2 * i + 1] = int.from_bytes(S[i][8:16], "little")
+        PGPussy.argon2_g(v, 0, 4, 8, 12)
+        PGPussy.argon2_g(v, 1, 5, 9, 13)
+        PGPussy.argon2_g(v, 2, 6, 10, 14)
+        PGPussy.argon2_g(v, 3, 7, 11, 15)
+        PGPussy.argon2_g(v, 0, 5, 10, 15)
+        PGPussy.argon2_g(v, 1, 6, 11, 12)
+        PGPussy.argon2_g(v, 2, 7, 8, 13)
+        PGPussy.argon2_g(v, 3, 4, 9, 14)
+        return [v[2 * i].to_bytes(8, "little") + v[2 * i + 1].to_bytes(8, "little") for i in range(0, 8)]
+
+    @staticmethod
+    def argon2_g(s, a, b, c, d):
+        sa, sb, sc, sd = s[a], s[b], s[c], s[d]
+        sa = (sa + sb + 2 * (sa & 0xffffffff) * (sb & 0xffffffff)) & 0xffffffffffffffff
+        tmp = sd ^ sa
+        sd = (tmp >> 32) | ((tmp & 0xffffffff) << 32)
+        sc = (sc + sd + 2 * (sc & 0xffffffff) * (sd & 0xffffffff)) & 0xffffffffffffffff
+        tmp = sb ^ sc
+        sb = (tmp >> 24) | ((tmp & 0xffffFF) << 40)
+        sa = (sa + sb + 2 * (sa & 0xffffffff) * (sb & 0xffffffff)) & 0xffffffffffffffff
+        tmp = sd ^ sa
+        sd = (tmp >> 16) | ((tmp & 0xffff) << 48)
+        sc = (sc + sd + 2 * (sc & 0xffffffff) * (sd & 0xffffffff)) & 0xffffffffffffffff
+        tmp = sb ^ sc
+        sb = (tmp >> 63) | ((tmp << 1) & 0xffffffffffffffff)
+        s[a], s[b], s[c], s[d] = sa, sb, sc, sd
+
+    @staticmethod
+    def argon2_hp(X, hash_len):
+        tag_bytes = hash_len.to_bytes(4, "little")
+        if hash_len <= 64:
+            return hashlib.blake2b(tag_bytes + X, digest_size=hash_len).digest()
+        buf = b""
+        V = hashlib.blake2b(tag_bytes + X).digest()
+        buf += V[:32]
+        i = hash_len - 32
+        while i > 64:
+            V = hashlib.blake2b(V).digest()
+            buf += V[:32]
+            i -= 32
+        buf += hashlib.blake2b(V, digest_size=i).digest()
+        return buf
+
+    @staticmethod
+    def argon2_fill(
+        B,
+        t,
+        segment,
+        i,
+        typ,
+        segment_length,
+        H0,
+        q,
+        parallelism,
+        mp,
+        iterations,
+        version,
+    ):
+        ct = (typ == 1) or (typ == 2 and t == 0 and segment <= 1)
+        if ct:
+            pr = []
+            counter = 0
+            while len(pr) < segment_length:
+                counter += 1
+                input_block = (
+                    t.to_bytes(8, "little")
+                    + i.to_bytes(8, "little")
+                    + segment.to_bytes(8, "little")
+                    + mp.to_bytes(8, "little")
+                    + iterations.to_bytes(8, "little")
+                    + typ.to_bytes(8, "little")
+                    + counter.to_bytes(8, "little")
+                    + bytes(968)
+                )
+                address_block = PGPussy.argon2_compress(
+                    bytes(1024),
+                    PGPussy.argon2_compress(bytes(1024), input_block),
+                )
+                for addr_i in range(0, 1024, 8):
+                    pr.append((
+                        int.from_bytes(address_block[addr_i : addr_i + 4], "little"),
+                        int.from_bytes(address_block[addr_i + 4 : addr_i + 8], "little"),
+                    ))
+
+        for index in range(0, segment_length):
+            j = segment * segment_length + index
+            if t == 0 and j < 2:
+                B[i][j] = PGPussy.argon2_hp(H0 + j.to_bytes(4, "little") + i.to_bytes(4, "little"), 1024)
+                continue
+
+            if ct:
+                J1, J2 = pr[index]
+            else:
+                prev_block = B[i][(j - 1) % q]
+                J1 = int.from_bytes(prev_block[:4], "little")
+                J2 = int.from_bytes(prev_block[4:8], "little")
+
+            i_prime = i if t == 0 and segment == 0 else J2 % parallelism
+
+            if t == 0:
+                if segment == 0 or i == i_prime:
+                    ref_area_size = j - 1
+                elif index == 0:
+                    ref_area_size = segment * segment_length - 1
+                else:
+                    ref_area_size = segment * segment_length
+            elif i == i_prime:
+                ref_area_size = q - segment_length + index - 1
+            elif index == 0:
+                ref_area_size = q - segment_length - 1
+            else:
+                ref_area_size = q - segment_length
+
+            rel_pos = (J1**2) >> 32
+            rel_pos = ref_area_size - 1 - ((ref_area_size * rel_pos) >> 32)
+            start_pos = 0
+
+            if t != 0 and segment != 3:
+                start_pos = (segment + 1) * segment_length
+            j_prime = (start_pos + rel_pos) % q
+
+            new_block = PGPussy.argon2_compress(B[i][(j - 1) % q], B[i_prime][j_prime])
+            if t != 0 and version == 0x13:
+                new_block = bytes([x ^ y for x, y in zip(B[i][j], new_block)])
+            B[i][j] = new_block
+
+        return B[i][segment * segment_length : (segment + 1) * segment_length]
+
+    @staticmethod
+    def argon2(
+        secret: bytes, salt: bytes, iterations: int, memory: int, parallelism: int, hash_len: int, typ: str, version: int = 0x13
+    ) -> bytes:
+        if not has_native_argon2 or native_mode:
+            ityp = {
+                "d": 0,
+                "i": 1,
+                "id": 2,
+            }.get(typ, 0)
+
+            H0 = hashlib.blake2b(
+                parallelism.to_bytes(4, "little")
+                + hash_len.to_bytes(4, "little")
+                + memory.to_bytes(4, "little")
+                + iterations.to_bytes(4, "little")
+                + version.to_bytes(4, "little")
+                + ityp.to_bytes(4, "little")
+                + len(secret).to_bytes(4, "little")
+                + secret
+                + len(salt).to_bytes(4, "little")
+                + salt
+                + bytes(4)
+                + bytes(4)
+            ).digest()
+
+            mp = (memory // (4 * parallelism)) * (4 * parallelism)
+            q = mp // parallelism
+            segment_length = q // 4
+
+            B = [[None] * q for _ in range(0, parallelism)]
+
+            for t in range(0, iterations):
+                for segment in range(0, 4):
+                    for i in range(0, parallelism):
+                        PGPussy.argon2_fill(
+                            B,
+                            t,
+                            segment,
+                            i,
+                            ityp,
+                            segment_length,
+                            H0,
+                            q,
+                            parallelism,
+                            mp,
+                            iterations,
+                            version,
+                        )
+
+            BSUM = bytes(1024)
+            for i in range(0, parallelism):
+                BSUM = bytes([x ^ y for x, y in zip(BSUM, cast(bytes, B[i][q - 1]))])
+
+            return PGPussy.argon2_hp(BSUM, hash_len)
+
+        return _argon2.low_level.hash_secret_raw(
+            secret,
+            salt,
+            iterations,
+            memory,
+            parallelism,
+            hash_len,
+            {
+                "i": _argon2.low_level.Type.I,
+                "d": _argon2.low_level.Type.D,
+                "id": _argon2.low_level.Type.ID,
+            }.get(typ, _argon2.low_level.Type.I),
+            version,
         )
 
-    last = view[(stripes - 1) * key_size : expected_len]
-    return (int.from_bytes(last, "big") ^ int.from_bytes(buf, "big")).to_bytes(key_size, "big")
+    @staticmethod
+    def aes_cbc(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        assert len(iv) == 16, "invalid IV length"
+
+        f = AES(key).decrypt if decrypt else AES(key).encrypt
+
+        output_text = b""
+        input_text = iv + input_text
+
+        if decrypt:
+            for i in range(16, len(input_text), 16):
+                output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
+        else:
+            for i in range(16, len(input_text), 16):
+                output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+
+        return output_text
+
+    @staticmethod
+    def aes_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        output_text = PGPussy.aes_cbc(key, iv, input_text, decrypt)
+
+        padding = output_text[-1]
+        assert padding > 0 and padding <= 16, "invalid padding"
+
+        for i in range(0, padding):
+            assert output_text[-1 - i] == padding
+
+        return output_text[:-padding]
+
+    @staticmethod
+    def ripemd160_rotl(value: int, bits: int) -> int:
+        return ((value << bits) | (value >> (32 - bits))) & 0xffffffff
+
+    @staticmethod
+    def ripemd160_mix(round_idx: int, x: int, y: int, z: int) -> int:
+        if round_idx == 0:
+            return x ^ y ^ z
+        if round_idx == 1:
+            return (x & y) | (~x & z)
+        if round_idx == 2:
+            return (x | ~y) ^ z
+        if round_idx == 3:
+            return (x & z) | (y & ~z)
+        return x ^ (y | ~z)
+
+    @staticmethod
+    def ripemd160(data: bytes) -> bytes:
+        state = (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
+        padded = data + b"\x80" + b"\x00" * ((55 - len(data)) % 64) + (len(data) * 8).to_bytes(8, "little")
+
+        for offset in range(0, len(padded), 64):
+            block = padded[offset : offset + 64]
+            words = [int.from_bytes(block[i : i + 4], "little") for i in range(0, 64, 4)]
+            la, lb, lc, ld, le = state
+            ra, rb, rc, rd, re = state
+
+            for step in range(80):
+                round_idx = step // 16
+                lt = (
+                    PGPussy.ripemd160_rotl(
+                        (
+                            la
+                            + PGPussy.ripemd160_mix(round_idx, lb, lc, ld)
+                            + words[constants.RIPEMD160_LEFT_IDX[step]]
+                            + constants.RIPEMD160_LEFT_K[round_idx]
+                        )
+                        & 0xffffffff,
+                        constants.RIPEMD160_LEFT_SHIFT[step],
+                    )
+                    + le
+                ) & 0xffffffff
+                la, lb, lc, ld, le = le, lt, lb, PGPussy.ripemd160_rotl(lc, 10), ld
+
+                rt = (
+                    PGPussy.ripemd160_rotl(
+                        (
+                            ra
+                            + PGPussy.ripemd160_mix(4 - round_idx, rb, rc, rd)
+                            + words[constants.RIPEMD160_RIGHT_IDX[step]]
+                            + constants.RIPEMD160_RIGHT_K[round_idx]
+                        )
+                        & 0xffffffff,
+                        constants.RIPEMD160_RIGHT_SHIFT[step],
+                    )
+                    + re
+                ) & 0xffffffff
+                ra, rb, rc, rd, re = re, rt, rb, PGPussy.ripemd160_rotl(rc, 10), rd
+
+            state = (
+                (state[1] + lc + rd) & 0xffffffff,
+                (state[2] + ld + re) & 0xffffffff,
+                (state[3] + le + ra) & 0xffffffff,
+                (state[4] + la + rb) & 0xffffffff,
+                (state[0] + lb + rc) & 0xffffffff,
+            )
+
+        return b"".join(word.to_bytes(4, "little") for word in state)
+
+    @staticmethod
+    def twofish_cbc(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        assert len(iv) == 16, "invalid IV length"
+
+        f = Twofish(key).decrypt if decrypt else Twofish(key).encrypt
+
+        output_text = b""
+        input_text = iv + input_text
+
+        if decrypt:
+            for i in range(16, len(input_text), 16):
+                output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
+        else:
+            for i in range(16, len(input_text), 16):
+                output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+
+        return output_text
+
+    @staticmethod
+    def twofish_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        output_text = PGPussy.twofish_cbc(key, iv, input_text, decrypt)
+
+        padding = output_text[-1]
+        assert padding > 0 and padding <= 16, "invalid padding"
+
+        for i in range(0, padding):
+            assert output_text[-1 - i] == padding
+
+        return output_text[:-padding]
+
+    @staticmethod
+    def af_merge(split_key: bytes, stripes: int, key_size: int, hash_name: str) -> bytes:
+        # found out about this fancy thing today
+        view = memoryview(split_key).cast("B")
+        expected_len = key_size * stripes
+        if len(view) != expected_len:
+            raise ValueError(f"split_key length must be {expected_len}, got {len(view)}")
+
+        digest_size = hashlib.new(hash_name).digest_size
+        if digest_size <= 0:
+            raise ValueError(f"hash algorithm {hash_name!r} has no fixed digest size")
+
+        buf = bytes(key_size)
+        for s in range(stripes - 1):
+            stripe = view[s * key_size : (s + 1) * key_size]
+            xored = (int.from_bytes(stripe, "big") ^ int.from_bytes(buf, "big")).to_bytes(key_size, "big")
+            buf = b"".join(
+                hashlib.new(hash_name, (i // digest_size).to_bytes(4, "big") + xored[i : i + digest_size]).digest()[
+                    : key_size - i
+                ]
+                for i in range(0, key_size, digest_size)
+            )
+
+        last = view[(stripes - 1) * key_size : expected_len]
+        return (int.from_bytes(last, "big") ^ int.from_bytes(buf, "big")).to_bytes(key_size, "big")
