@@ -324,7 +324,7 @@ class KdbxModule(module.RuminantModule):
                 encryption_algorithm = {
                     "AES-256 (NIST FIPS 197, CBC mode, PKCS #7 padding)": "aes",
                     "ChaCha20 (RFC 8439)": "chacha20",
-                    "Twofish": "twofish"
+                    "Twofish": "twofish",
                 }.get(field["algorithm"]["name"])
             elif field["type"] == "Encryption IV/nonce":
                 iv = bytes.fromhex(field["iv"])
@@ -769,7 +769,7 @@ class LuksModule(module.RuminantModule):
                 m = 0
                 for _, v in meta["json"].get("segments", {}).items():
                     if v.get("size") == "dynamic":
-                        m = self.buf.size() - int(v.get("offset", 0))
+                        m = self.buf.size()
                         break
 
                     m = max(m, int(v.get("offset", 0)) + int(v.get("size", 0)))
@@ -786,14 +786,53 @@ class LuksModule(module.RuminantModule):
 
                     name = hashlib.sha256(blob).hexdigest()
 
-                    key = secrets.get(name)
-                    keyslot["key"] = {}
-                    keyslot["key"]["name"] = name
-                    keyslot["key"]["found"] = key is not None
+                    rkey = secrets.get("r" + name)
+                    pkey = secrets.get("p" + name)
 
-                    if key is not None:
-                        bkey = bytes.fromhex(cast(str, key))
-                        keys[int(index)] = [bkey[: len(bkey) // 2], bkey[len(bkey) // 2 :]]
+                    keyslot["key"] = {}
+                    keyslot["key"]["raw-name"] = "r" + name
+                    keyslot["key"]["password-name"] = "p" + name
+                    keyslot["key"]["found"] = rkey is not None or pkey is not None
+
+                    key = b""
+                    if pkey is not None:
+                        if (
+                            keyslot["type"] == "luks2"
+                            and keyslot["af"]["type"] == "luks1"
+                            and keyslot["area"]["encryption"] == "aes-xts-plain64"
+                            and keyslot["kdf"]["type"] in ("argon2i", "argon2d", "argon2id")
+                        ):
+                            self.buf.seek(int(keyslot["area"]["offset"]))
+                            stripes = self.buf.read(int(keyslot["area"]["size"]))
+
+                            kdf = keyslot["kdf"]
+                            skey = crypto.argon2(
+                                cast(str, pkey).encode("utf-8"),
+                                base64.b64decode(kdf["salt"]),
+                                int(kdf["time"]),
+                                int(kdf["memory"]),
+                                int(kdf["cpus"]),
+                                keyslot["area"]["key_size"],
+                                kdf["type"][6:],
+                            )
+
+                            sbuf = crypto.CryptoBuf(
+                                Buf(stripes),
+                                crypto.aes_xts_plain64(skey[: len(skey) >> 1], skey[len(skey) >> 1 :], 512),
+                            )
+                            sbuf._page_size = 16
+
+                            key = crypto.af_merge(
+                                sbuf.read(keyslot["af"]["stripes"] * keyslot["key_size"]),
+                                keyslot["af"]["stripes"],
+                                keyslot["key_size"],
+                                keyslot["af"]["hash"],
+                            )
+                    if rkey is not None:
+                        key = bytes.fromhex(cast(str, rkey))
+
+                    if key != b"":
+                        keys[int(index)] = [key[: len(key) // 2], key[len(key) // 2 :]]
 
                 for index, segment in meta["json"].get("segments", {}).items():
                     index = int(index)

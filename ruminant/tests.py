@@ -843,6 +843,7 @@ def twofish_128_decrypt():
         "6d90092e0a3dcf32919b0587fadff779",
     )
 
+
 @test("Cryptography", "Twofish 192-bit encrypt")
 def twofish_192_encrypt():
     cipher = crypto.Twofish(bytes.fromhex("000102030405060708090a0b0c0d0e0f1011121314151617"))
@@ -859,6 +860,7 @@ def twofish_192_decrypt():
         cipher.decrypt(bytes.fromhex("1dc26fdb39535a0173858148e688c5cd")).hex(),
         "0ae8881f68760e5e6253b33297dadf70",
     )
+
 
 @test("Cryptography", "Twofish 256-bit encrypt")
 def twofish_256_encrypt():

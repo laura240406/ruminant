@@ -263,7 +263,7 @@ else:
                 return bytes(res)
 
 
-def aes_xts_plain64(K1: bytes, K2: bytes, sector_size: int) -> Callable[[int, bytes], bytes]:
+def aes_xts_plain64(K1: bytes, K2: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
     def gma(tweak: bytes) -> bytes:
         itweak = int.from_bytes(tweak, "little")
         carry = itweak >> 127
@@ -275,6 +275,7 @@ def aes_xts_plain64(K1: bytes, K2: bytes, sector_size: int) -> Callable[[int, by
 
     def decrypt(offset: int, ciphertext: bytes) -> bytes:
         assert offset % 16 == 0, "unaligned"
+        offset += base
 
         try:
             assert offset % sector_size == 0
@@ -1044,6 +1045,7 @@ def ripemd160(data: bytes) -> bytes:
 
 
 if TYPE_CHECKING:
+
     class Twofish:
         def __init__(self, key: bytes):
             pass
@@ -1073,6 +1075,7 @@ else:
                 return self.cipher.decrypt(block)
 
     except Exception:
+
         class Twofish:
             def __init__(self, key: bytes):
                 assert len(key) in (16, 24, 32), "Unknown Twofish key length"
@@ -1100,10 +1103,7 @@ else:
                     self._k.append((a + b) & 0xffffffff)
                     self._k.append(self._rol((a + 2 * b) & 0xffffffff, 9))
 
-                self._sbox = tuple(
-                    tuple(TWOFISH_MDS_COL[j][self._h_byte(j, x, s)] for x in range(0, 256))
-                    for j in range(0, 4)
-                )
+                self._sbox = tuple(tuple(TWOFISH_MDS_COL[j][self._h_byte(j, x, s)] for x in range(0, 256)) for j in range(0, 4))
 
             @staticmethod
             def _rol(x: int, n: int) -> int:
@@ -1125,7 +1125,7 @@ else:
 
                     if hi:
                         a ^= poly & 0xff
-                        
+
                     b >>= 1
                 return res
 
@@ -1144,24 +1144,24 @@ else:
                 return tuple(table)
 
             @staticmethod
-            def _h_byte(j: int, y: int, l: list[int] | tuple[int, ...]) -> int:
-                k = len(l)
+            def _h_byte(j: int, y: int, li: list[int] | tuple[int, ...]) -> int:
+                k = len(li)
                 if k == 4:
-                    y = TWOFISH_Q_STAGES[0][j][y] ^ ((l[3] >> (8 * j)) & 0xff)
+                    y = TWOFISH_Q_STAGES[0][j][y] ^ ((li[3] >> (8 * j)) & 0xff)
 
                 if k >= 3:
-                    y = TWOFISH_Q_STAGES[1][j][y] ^ ((l[2] >> (8 * j)) & 0xff)
+                    y = TWOFISH_Q_STAGES[1][j][y] ^ ((li[2] >> (8 * j)) & 0xff)
 
-                y = TWOFISH_Q_STAGES[2][j][y] ^ ((l[1] >> (8 * j)) & 0xff)
-                y = TWOFISH_Q_STAGES[3][j][y] ^ ((l[0] >> (8 * j)) & 0xff)
+                y = TWOFISH_Q_STAGES[2][j][y] ^ ((li[1] >> (8 * j)) & 0xff)
+                y = TWOFISH_Q_STAGES[3][j][y] ^ ((li[0] >> (8 * j)) & 0xff)
 
                 return TWOFISH_Q_STAGES[4][j][y]
 
             @classmethod
-            def _h(cls, x: int, l: tuple[int, ...]) -> int:
+            def _h(cls, x: int, li: tuple[int, ...]) -> int:
                 res = 0
                 for j in range(0, 4):
-                    res ^= TWOFISH_MDS_COL[j][cls._h_byte(j, (x >> (8 * j)) & 0xff, l)]
+                    res ^= TWOFISH_MDS_COL[j][cls._h_byte(j, (x >> (8 * j)) & 0xff, li)]
 
                 return res
 
@@ -1207,7 +1207,6 @@ else:
 
                 return struct.pack("<4I", r2 ^ k[0], r3 ^ k[1], r0 ^ k[2], r1 ^ k[3])
 
-
         TWOFISH_Q0 = Twofish._build_q(
             (0x8, 0x1, 0x7, 0xd, 0x6, 0xf, 0x3, 0x2, 0x0, 0xb, 0x5, 0x9, 0xe, 0xc, 0xa, 0x4),
             (0xe, 0xc, 0xb, 0x8, 0x1, 0x2, 0x3, 0x5, 0xf, 0x4, 0xa, 0x6, 0x7, 0x0, 0x9, 0xd),
@@ -1235,7 +1234,7 @@ else:
             (TWOFISH_Q1, TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q0),
             (TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q1),
             (TWOFISH_Q0, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q1),
-            (TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q0)
+            (TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q0),
         )
 
 
@@ -1267,3 +1266,27 @@ def twofish_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = 
         assert output_text[-1 - i] == padding
 
     return output_text[:-padding]
+
+
+def af_merge(split_key: bytes, stripes: int, key_size: int, hash_name: str) -> bytes:
+    # found out about this fancy thing today
+    view = memoryview(split_key).cast("B")
+    expected_len = key_size * stripes
+    if len(view) != expected_len:
+        raise ValueError(f"split_key length must be {expected_len}, got {len(view)}")
+
+    digest_size = hashlib.new(hash_name).digest_size
+    if digest_size <= 0:
+        raise ValueError(f"hash algorithm {hash_name!r} has no fixed digest size")
+
+    buf = bytes(key_size)
+    for s in range(stripes - 1):
+        stripe = view[s * key_size : (s + 1) * key_size]
+        xored = (int.from_bytes(stripe, "big") ^ int.from_bytes(buf, "big")).to_bytes(key_size, "big")
+        buf = b"".join(
+            hashlib.new(hash_name, (i // digest_size).to_bytes(4, "big") + xored[i : i + digest_size]).digest()[: key_size - i]
+            for i in range(0, key_size, digest_size)
+        )
+
+    last = view[(stripes - 1) * key_size : expected_len]
+    return (int.from_bytes(last, "big") ^ int.from_bytes(buf, "big")).to_bytes(key_size, "big")
