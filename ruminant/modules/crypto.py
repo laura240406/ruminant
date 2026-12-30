@@ -774,7 +774,7 @@ class LuksModule(module.RuminantModule):
                     ks["key"]["found"] = rkey is not None or pkey is not None
 
                     key = b""
-                    if pkey is not None and cipher in ("aes-xts-plain64", "twofish-xts-plain64") and stripes:
+                    if pkey is not None and PGPussy.dmcrypt_supported(cipher, key_bytes) and stripes:
                         skey = hashlib.pbkdf2_hmac(
                             meta["header"]["hash-spec"],
                             cast(str, pkey).encode("utf-8"),
@@ -799,7 +799,7 @@ class LuksModule(module.RuminantModule):
                     if key != b"" and master_key is None:
                         master_key = key
 
-                if master_key is not None and cipher in ("aes-xts-plain64", "twofish-xts-plain64"):
+                if master_key is not None and PGPussy.dmcrypt_supported(cipher, key_bytes):
                     self.buf.seek(meta["header"]["payload-offset"] * 512)
                     with self.buf.sub(self.buf.available()):
                         buf = crypto.CryptoBuf(
@@ -865,7 +865,7 @@ class LuksModule(module.RuminantModule):
                         if (
                             keyslot["type"] == "luks2"
                             and keyslot["af"]["type"] == "luks1"
-                            and keyslot["area"]["encryption"] in ("aes-xts-plain64", "twofish-xts-plain64")
+                            and PGPussy.dmcrypt_supported(keyslot["area"]["encryption"], keyslot["area"]["key_size"])
                             and keyslot["kdf"]["type"] in ("argon2i", "argon2d", "argon2id", "pbkdf2")
                         ):
                             self.buf.seek(int(keyslot["area"]["offset"]))
@@ -895,7 +895,7 @@ class LuksModule(module.RuminantModule):
                                 Buf(stripes),
                                 PGPussy.dmcrypt(keyslot["area"]["encryption"], skey, 512),
                             )
-                            sbuf._page_size = 16
+                            sbuf._page_size = 512
 
                             key = PGPussy.af_merge(
                                 sbuf.read(keyslot["af"]["stripes"] * keyslot["key_size"]),
@@ -912,7 +912,7 @@ class LuksModule(module.RuminantModule):
                 for index, segment in meta["json"].get("segments", {}).items():
                     index = int(index)
 
-                    if index in keys and segment.get("encryption") in ("aes-xts-plain64", "twofish-xts-plain64"):
+                    if index in keys and PGPussy.dmcrypt_supported(segment.get("encryption"), len(keys[index])):
                         self.buf.seek(int(segment["offset"]))
                         with self.buf.sub(segment["size"] if segment["size"] != "dynamic" else self.buf.available()):
                             buf = crypto.CryptoBuf(

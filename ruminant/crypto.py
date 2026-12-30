@@ -527,6 +527,18 @@ class PGPussy:
                 def iv(i: int) -> bytes:
                     return (i // 512).to_bytes(16, "big")
 
+            case "essiv:sha1":
+                salter = AES(hashlib.sha1(key).digest()[:16]).encrypt
+
+                def iv(i: int) -> bytes:
+                    return salter((i // 512).to_bytes(16, "little"))
+
+            case "essiv:sha256":
+                salter = AES(hashlib.sha256(key).digest()).encrypt
+
+                def iv(i: int) -> bytes:
+                    return salter((i // 512).to_bytes(16, "little"))
+
             case _:
                 raise ValueError(f"Invalid IV in {cipher}")
 
@@ -625,10 +637,49 @@ class PGPussy:
 
                     return plaintext
 
+            case "aes", "cbc":
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % sector_size == 0, "unaligned"
+                    offset += base
+
+                    try:
+                        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+                        plaintext = b""
+
+                        for i in range(0, len(ciphertext), sector_size):
+                            plaintext += (
+                                Cipher(
+                                    algorithms.AES(key),
+                                    modes.CBC(iv((offset + i))),
+                                )
+                                .decryptor()
+                                .update(ciphertext[i : i + sector_size])
+                            )
+
+                        return plaintext
+                    except Exception:
+                        plaintext = b""
+
+                        for i in range(0, len(ciphertext), sector_size):
+                            plaintext += PGPussy.aes_cbc(key, iv(offset + i), ciphertext[i : i + sector_size])
+
+                        return plaintext
+
             case _:
                 raise ValueError(f"Invalid cipher in {cipher}")
 
         return decrypt
+
+    @staticmethod
+    def dmcrypt_supported(cipher: str, key_size: int) -> bool:
+        try:
+            PGPussy.dmcrypt(cipher, bytes(key_size), 512)
+        except Exception:
+            return False
+
+        return True
 
     @staticmethod
     def poly1305(msg: bytes, key: bytes) -> bytes:
