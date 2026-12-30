@@ -3,6 +3,7 @@ import hashlib
 import math
 import hmac
 import struct
+from dataclasses import dataclass
 from . import constants
 from typing import Any, Callable, TYPE_CHECKING, cast
 
@@ -507,6 +508,109 @@ else:
             (TWOFISH_Q0, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q1),
             (TWOFISH_Q1, TWOFISH_Q0, TWOFISH_Q1, TWOFISH_Q0),
         )
+
+Point = tuple[int, int] | None
+
+
+# more fancy shit I found by actually looking at other's code for once
+@dataclass(frozen=True)
+class Weierstrass:
+    a: int
+    b: int
+    p: int
+    G: Point = None
+    n: int | None = None
+    name: str = "Weierstrass"
+
+    def __post_init__(self) -> None:
+        if self.p <= 3:
+            raise ValueError("Field modulus p must be greater than 3.")
+        discriminant = (4 * pow(self.a, 3, self.p) + 27 * pow(self.b, 2, self.p)) % self.p
+        if discriminant == 0:
+            raise ValueError("Singular curve")
+
+    def is_on_curve(self, point: Point) -> bool:
+        if point is None:
+            return True
+        x = point[0] % self.p
+        y = point[1] % self.p
+        lhs = (y * y) % self.p
+        rhs = (pow(x, 3, self.p) + self.a * x + self.b) % self.p
+        return lhs == rhs
+
+    def negate(self, point: Point) -> Point:
+        if point is None:
+            return None
+        return (point[0] % self.p, (-point[1]) % self.p)
+
+    def add(self, P: Point, Q: Point) -> Point:
+        if not self.is_on_curve(P) or not self.is_on_curve(Q):
+            raise ValueError(f"Point is not on curve {self.name}.")
+
+        if P is None:
+            return Q
+        if Q is None:
+            return P
+
+        x1, y1 = P[0] % self.p, P[1] % self.p
+        x2, y2 = Q[0] % self.p, Q[1] % self.p
+
+        if x1 == x2:
+            if (y1 + y2) % self.p == 0:
+                return None
+            inv = pow((2 * y1) % self.p, -1, self.p)
+            slope = ((3 * x1 * x1 + self.a) * inv) % self.p
+        else:
+            inv = pow((x2 - x1) % self.p, -1, self.p)
+            slope = ((y2 - y1) * inv) % self.p
+
+        x3 = (slope * slope - x1 - x2) % self.p
+        y3 = (slope * (x1 - x3) - y1) % self.p
+        return (x3, y3)
+
+    def multiply(self, scalar: int, point: Point = None) -> Point:
+        base = self.G if point is None else point
+        if base is None and point is None and self.G is None:
+            raise ValueError("No point provided and curve has no default generator G.")
+        if not self.is_on_curve(base):
+            raise ValueError(f"Point is not on curve {self.name}.")
+
+        if scalar == 0 or base is None:
+            return None
+
+        if scalar < 0:
+            base = self.negate(base)
+            scalar = -scalar
+
+        result: Point = None
+        addend: Point = base
+        k = scalar
+
+        while k > 0:
+            # timing sidechannels? never heard of her
+            if k & 1:
+                result = self.add(result, addend)
+            addend = self.add(addend, addend)
+            k >>= 1
+
+        return result
+
+    def __call__(self, scalar: int, point: Point = None) -> Point:
+        return self.multiply(scalar, point)
+
+
+# will add bitcoin signature validation later
+SECP256K1 = Weierstrass(
+    name="secp256k1",
+    a=0,
+    b=7,
+    p=0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f,
+    G=(
+        0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,
+        0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8,
+    ),
+    n=0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141,
+)
 
 
 class PGPussy:
