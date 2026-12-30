@@ -1746,9 +1746,7 @@ class BitcoinBlockModule(module.RuminantModule):
                         "bcrt", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
                     )
                 elif self.mode == "btctest":
-                    script["parsed"]["address"] = PGPussy.encode_segwit_address(
-                        "t", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3
-                    )
+                    script["parsed"]["address"] = PGPussy.encode_segwit_address("t", 1, bytes.fromhex(ops[1][1:-1]), 0x2bc830a3)
             elif not is_input and len(ops) == 3 and ops[0] == "OP_HASH160" and ops[1][0] == "<" and ops[2] == "OP_EQUAL":
                 script["type"] = "p2sh"
                 script["parsed"] = {}

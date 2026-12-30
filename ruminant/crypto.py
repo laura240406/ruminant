@@ -522,6 +522,11 @@ class PGPussy:
                 def iv(i: int) -> bytes:
                     return (i // 512).to_bytes(16, "little")
 
+            case "plain64be":
+
+                def iv(i: int) -> bytes:
+                    return (i // 512).to_bytes(16, "big")
+
             case _:
                 raise ValueError(f"Invalid IV in {cipher}")
 
