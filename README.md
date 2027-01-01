@@ -140,6 +140,7 @@ Ruminant is still in early alpha but it can already process the following file t
 * PKCX signature files
 * Affinity files
 * 7z files
+* OLE2 files like DOC or MSI
 
 ## Video codecs
 Ruminant can extract and parse data units of specific codecs from specific containers.
