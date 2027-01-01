@@ -4,7 +4,7 @@ import math
 import hmac
 import struct
 from dataclasses import dataclass
-from . import constants
+from . import constants, module
 from typing import Any, Callable, TYPE_CHECKING, cast
 
 native_mode = "RUMINANT_NATIVE_MODE" in os.environ
@@ -617,6 +617,10 @@ class PGPussy:
     @staticmethod
     def dmcrypt(cipher: str, key: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
         cp = cipher.split("-")
+
+        while len(cp) < 3:
+            cp.append("none")
+
         iv: Callable[[int], bytes]
         decrypt: Callable[[int, bytes], bytes]
 
@@ -642,6 +646,11 @@ class PGPussy:
 
                 def iv(i: int) -> bytes:
                     return salter((i // 512).to_bytes(16, "little"))
+
+            case "none":
+
+                def iv(i: int) -> bytes:
+                    return bytes(16)
 
             case _:
                 raise ValueError(f"Invalid IV in {cipher}")
@@ -771,6 +780,32 @@ class PGPussy:
 
                         return plaintext
 
+            case "aes", "ecb":
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % 16 == 0, "unaligned"
+                    offset += base
+
+                    try:
+                        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+                        return (
+                            Cipher(
+                                algorithms.AES(key),
+                                modes.ECB(),
+                            )
+                            .decryptor()
+                            .update(ciphertext)
+                        )
+                    except Exception:
+                        plaintext = b""
+                        cipher = AES(key)
+
+                        for i in range(0, len(ciphertext), 16):
+                            plaintext += cipher.decrypt(ciphertext[i : i + 16])
+
+                        return plaintext
+
             case _:
                 raise ValueError(f"Invalid cipher in {cipher}")
 
@@ -779,8 +814,11 @@ class PGPussy:
     @staticmethod
     def dmcrypt_supported(cipher: str, key_size: int) -> bool:
         try:
-            PGPussy.dmcrypt(cipher, bytes(key_size), 512)
-        except Exception:
+            PGPussy.dmcrypt(cipher, bytes(key_size), 512)(0, bytes(4096))
+        except Exception as e:
+            if module.debug:
+                raise e
+
             return False
 
         return True
