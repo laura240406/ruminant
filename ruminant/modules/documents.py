@@ -640,12 +640,44 @@ class Ole2Module(module.RuminantModule):
         fd.seek(0)
         return fd
 
+    @staticmethod
+    def decode_msi_name(name: str) -> str | None:
+        alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
+        if not name:
+            return None
+
+        units = [ord(ch) for ch in name]
+        if any(u < 0x3800 for u in units):
+            return None
+
+        chars: list[str] = []
+        saw_packed = False
+
+        for unit in units:
+            if unit < 0x4800:
+                saw_packed = True
+                packed = unit - 0x3800
+                chars.append(alphabet[packed & 0x3f])
+                chars.append(alphabet[(packed >> 6) & 0x3f])
+            else:
+                literal = unit - 0x4800
+                chars.append(chr(literal) if literal < 0x110000 else "?")
+
+        if not saw_packed:
+            return None
+
+        return "".join(chars).rstrip(alphabet[0x3f]) or None
+
     def read_direntry(self, buf: Buf, major_version: int) -> dict:
         entry: dict = {}
         raw_name = buf.read(64)
         name_len = buf.ru16l()
         if name_len >= 2:
             entry["name"] = raw_name[: min(name_len - 2, 64)].decode("utf-16le", errors="replace")
+
+            decoded = self.decode_msi_name(entry["name"])
+            if decoded:
+                entry["decoded-name"] = decoded
         else:
             entry["name"] = ""
         entry["type"] = utils.unraw(
