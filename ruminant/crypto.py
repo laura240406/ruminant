@@ -613,7 +613,128 @@ SECP256K1 = Weierstrass(
 )
 
 
+# this currently decrypts at ... 36kb/s
+class Serpent:
+    SBOXES = (
+        (3, 8, 15, 1, 10, 6, 5, 11, 14, 13, 4, 2, 7, 0, 9, 12),
+        (15, 12, 2, 7, 9, 0, 5, 10, 1, 11, 14, 8, 6, 13, 3, 4),
+        (8, 6, 7, 9, 3, 12, 10, 15, 13, 1, 14, 4, 0, 11, 5, 2),
+        (0, 15, 11, 8, 12, 9, 6, 3, 13, 1, 2, 4, 10, 7, 5, 14),
+        (1, 15, 8, 3, 12, 0, 11, 6, 2, 5, 4, 10, 9, 14, 7, 13),
+        (15, 5, 2, 11, 4, 10, 9, 12, 0, 3, 14, 8, 13, 6, 7, 1),
+        (7, 2, 12, 5, 8, 4, 6, 11, 14, 9, 1, 15, 13, 3, 10, 0),
+        (1, 13, 15, 0, 14, 8, 2, 11, 7, 4, 12, 10, 9, 3, 5, 6),
+    )
+
+    INV_SBOXES = tuple(tuple(box.index(i) for i in range(16)) for box in SBOXES)
+
+    def __init__(self, key: bytes) -> None:
+        assert len(key) in (16, 24, 32), "Unknown Serpent key length"
+
+        self.round_keys = self.expand_key(key)
+
+    @staticmethod
+    def rotl(x: int, n: int) -> int:
+        return ((x << n) | (x >> (32 - n))) & 0xffffffff
+
+    @staticmethod
+    def rotr(x: int, n: int) -> int:
+        return ((x >> n) | (x << (32 - n))) & 0xffffffff
+
+    @staticmethod
+    def sbox(box: tuple[int, ...], x0: int, x1: int, x2: int, x3: int) -> tuple[int, int, int, int]:
+        y0 = y1 = y2 = y3 = 0
+        for i in range(32):
+            nibble = ((x0 >> i) & 1) | (((x1 >> i) & 1) << 1) | (((x2 >> i) & 1) << 2) | (((x3 >> i) & 1) << 3)
+            s = box[nibble]
+            y0 |= (s & 1) << i
+            y1 |= ((s >> 1) & 1) << i
+            y2 |= ((s >> 2) & 1) << i
+            y3 |= ((s >> 3) & 1) << i
+
+        return y0, y1, y2, y3
+
+    @classmethod
+    def lt(cls, x0: int, x1: int, x2: int, x3: int) -> tuple[int, int, int, int]:
+        x0 = cls.rotl(x0, 13)
+        x2 = cls.rotl(x2, 3)
+        x1 = x1 ^ x0 ^ x2
+        x3 = x3 ^ x2 ^ ((x0 << 3) & 0xffffffff)
+        x1 = cls.rotl(x1, 1)
+        x3 = cls.rotl(x3, 7)
+        x0 = x0 ^ x1 ^ x3
+        x2 = x2 ^ x3 ^ ((x1 << 7) & 0xffffffff)
+        x0 = cls.rotl(x0, 5)
+        x2 = cls.rotl(x2, 22)
+
+        return x0, x1, x2, x3
+
+    @classmethod
+    def inv_lt(cls, x0: int, x1: int, x2: int, x3: int) -> tuple[int, int, int, int]:
+        x2 = cls.rotr(x2, 22)
+        x0 = cls.rotr(x0, 5)
+        x2 = x2 ^ x3 ^ ((x1 << 7) & 0xffffffff)
+        x0 = x0 ^ x1 ^ x3
+        x3 = cls.rotr(x3, 7)
+        x1 = cls.rotr(x1, 1)
+        x3 = x3 ^ x2 ^ ((x0 << 3) & 0xffffffff)
+        x1 = x1 ^ x0 ^ x2
+        x2 = cls.rotr(x2, 3)
+        x0 = cls.rotr(x0, 13)
+
+        return x0, x1, x2, x3
+
+    @classmethod
+    def expand_key(cls, key: bytes) -> list[tuple[int, int, int, int]]:
+        if len(key) < 32:
+            key = key + b"\x01" + b"\x00" * (31 - len(key))
+
+        w = list(struct.unpack("<8I", key))
+        for i in range(8, 140):
+            w.append(cls.rotl(w[i - 8] ^ w[i - 5] ^ w[i - 3] ^ w[i - 1] ^ 0x9e3779b9 ^ (i - 8), 11))
+
+        w = w[8:]
+
+        return [cls.sbox(cls.SBOXES[(3 - r) % 8], w[4 * r], w[4 * r + 1], w[4 * r + 2], w[4 * r + 3]) for r in range(33)]
+
+    def encrypt(self, block: bytes) -> bytes:
+        assert len(block) == 16
+
+        x0, x1, x2, x3 = struct.unpack("<4I", block)
+        keys = self.round_keys
+
+        for r in range(32):
+            k0, k1, k2, k3 = keys[r]
+            x0, x1, x2, x3 = self.sbox(self.SBOXES[r % 8], x0 ^ k0, x1 ^ k1, x2 ^ k2, x3 ^ k3)
+
+            if r < 31:
+                x0, x1, x2, x3 = self.lt(x0, x1, x2, x3)
+
+        k0, k1, k2, k3 = keys[32]
+        return struct.pack("<4I", x0 ^ k0, x1 ^ k1, x2 ^ k2, x3 ^ k3)
+
+    def decrypt(self, block: bytes) -> bytes:
+        assert len(block) == 16
+
+        x0, x1, x2, x3 = struct.unpack("<4I", block)
+        keys = self.round_keys
+
+        k0, k1, k2, k3 = keys[32]
+        x0, x1, x2, x3 = x0 ^ k0, x1 ^ k1, x2 ^ k2, x3 ^ k3
+
+        for r in range(31, -1, -1):
+            if r < 31:
+                x0, x1, x2, x3 = self.inv_lt(x0, x1, x2, x3)
+
+            x0, x1, x2, x3 = self.sbox(self.INV_SBOXES[r % 8], x0, x1, x2, x3)
+            k0, k1, k2, k3 = keys[r]
+            x0, x1, x2, x3 = x0 ^ k0, x1 ^ k1, x2 ^ k2, x3 ^ k3
+
+        return struct.pack("<4I", x0, x1, x2, x3)
+
+
 class PGPussy:
+    # do you use serpent-cbc-plain64be with 192 bit keys that are derived with argon2i? we got you covered!
     @staticmethod
     def dmcrypt(cipher: str, key: bytes, sector_size: int, base: int = 0) -> Callable[[int, bytes], bytes]:
         cp = cipher.split("-")
@@ -712,44 +833,6 @@ class PGPussy:
 
                         return plaintext
 
-            case "twofish", "xts":
-
-                def gma(tweak: bytes) -> bytes:
-                    itweak = int.from_bytes(tweak, "little")
-                    carry = itweak >> 127
-                    itweak <<= 1
-                    if carry:
-                        itweak ^= 0x87
-                    itweak &= (2**128) - 1
-                    return itweak.to_bytes(16, "little")
-
-                def decrypt(offset: int, ciphertext: bytes) -> bytes:
-                    C1 = Twofish(key[: len(key) >> 1])
-                    C2 = Twofish(key[len(key) >> 1 :])
-
-                    plaintext = b""
-
-                    sector = -1
-                    T = b""
-                    for i in range(offset, offset + len(ciphertext), 16):
-                        c = ciphertext[i - offset : i - offset + 16]
-
-                        if i // sector_size != sector:
-                            sector = i // sector_size
-                            T = C2.encrypt(iv(i))
-
-                            for j in range(0, (i % sector_size) // 16):
-                                T = gma(T)
-
-                        c = bytes([x ^ y for x, y in zip(c, T)])
-                        c = C1.decrypt(c)
-                        c = bytes([x ^ y for x, y in zip(c, T)])
-                        T = gma(T)
-
-                        plaintext += c
-
-                    return plaintext
-
             case "aes", "cbc":
 
                 def decrypt(offset: int, ciphertext: bytes) -> bytes:
@@ -805,6 +888,136 @@ class PGPussy:
                             plaintext += cipher.decrypt(ciphertext[i : i + 16])
 
                         return plaintext
+
+            case "twofish", "xts":
+
+                def gma(tweak: bytes) -> bytes:
+                    itweak = int.from_bytes(tweak, "little")
+                    carry = itweak >> 127
+                    itweak <<= 1
+                    if carry:
+                        itweak ^= 0x87
+                    itweak &= (2**128) - 1
+                    return itweak.to_bytes(16, "little")
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    C1 = Twofish(key[: len(key) >> 1])
+                    C2 = Twofish(key[len(key) >> 1 :])
+
+                    plaintext = b""
+
+                    sector = -1
+                    T = b""
+                    for i in range(offset, offset + len(ciphertext), 16):
+                        c = ciphertext[i - offset : i - offset + 16]
+
+                        if i // sector_size != sector:
+                            sector = i // sector_size
+                            T = C2.encrypt(iv(i))
+
+                            for j in range(0, (i % sector_size) // 16):
+                                T = gma(T)
+
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        c = C1.decrypt(c)
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        T = gma(T)
+
+                        plaintext += c
+
+                    return plaintext
+
+            case "twofish", "cbc":
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % sector_size == 0, "unaligned"
+                    offset += base
+
+                    plaintext = b""
+
+                    for i in range(0, len(ciphertext), sector_size):
+                        plaintext += PGPussy.twofish_cbc(key, iv(offset + i), ciphertext[i : i + sector_size])
+
+                    return plaintext
+
+            case "twofish", "ecb":
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % 16 == 0, "unaligned"
+                    offset += base
+
+                    plaintext = b""
+                    cipher = Twofish(key)
+
+                    for i in range(0, len(ciphertext), 16):
+                        plaintext += cipher.decrypt(ciphertext[i : i + 16])
+
+                    return plaintext
+
+            case "serpent", "xts":
+
+                def gma(tweak: bytes) -> bytes:
+                    itweak = int.from_bytes(tweak, "little")
+                    carry = itweak >> 127
+                    itweak <<= 1
+                    if carry:
+                        itweak ^= 0x87
+                    itweak &= (2**128) - 1
+                    return itweak.to_bytes(16, "little")
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    C1 = Serpent(key[: len(key) >> 1])
+                    C2 = Serpent(key[len(key) >> 1 :])
+
+                    plaintext = b""
+
+                    sector = -1
+                    T = b""
+                    for i in range(offset, offset + len(ciphertext), 16):
+                        c = ciphertext[i - offset : i - offset + 16]
+
+                        if i // sector_size != sector:
+                            sector = i // sector_size
+                            T = C2.encrypt(iv(i))
+
+                            for j in range(0, (i % sector_size) // 16):
+                                T = gma(T)
+
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        c = C1.decrypt(c)
+                        c = bytes([x ^ y for x, y in zip(c, T)])
+                        T = gma(T)
+
+                        plaintext += c
+
+                    return plaintext
+
+            case "serpent", "cbc":
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % sector_size == 0, "unaligned"
+                    offset += base
+
+                    plaintext = b""
+
+                    for i in range(0, len(ciphertext), sector_size):
+                        plaintext += PGPussy.serpent_cbc(key, iv(offset + i), ciphertext[i : i + sector_size])
+
+                    return plaintext
+
+            case "serpent", "ecb":
+
+                def decrypt(offset: int, ciphertext: bytes) -> bytes:
+                    assert offset % 16 == 0, "unaligned"
+                    offset += base
+
+                    plaintext = b""
+                    cipher = Serpent(key)
+
+                    for i in range(0, len(ciphertext), 16):
+                        plaintext += cipher.decrypt(ciphertext[i : i + 16])
+
+                    return plaintext
 
             case _:
                 raise ValueError(f"Invalid cipher in {cipher}")
@@ -1515,6 +1728,36 @@ class PGPussy:
     @staticmethod
     def twofish_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
         output_text = PGPussy.twofish_cbc(key, iv, input_text, decrypt)
+
+        padding = output_text[-1]
+        assert padding > 0 and padding <= 16, "invalid padding"
+
+        for i in range(0, padding):
+            assert output_text[-1 - i] == padding
+
+        return output_text[:-padding]
+
+    @staticmethod
+    def serpent_cbc(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        assert len(iv) == 16, "invalid IV length"
+
+        f = Serpent(key).decrypt if decrypt else Serpent(key).encrypt
+
+        output_text = b""
+        input_text = iv + input_text
+
+        if decrypt:
+            for i in range(16, len(input_text), 16):
+                output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
+        else:
+            for i in range(16, len(input_text), 16):
+                output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+
+        return output_text
+
+    @staticmethod
+    def serpent_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        output_text = PGPussy.serpent_cbc(key, iv, input_text, decrypt)
 
         padding = output_text[-1]
         assert padding > 0 and padding <= 16, "invalid padding"

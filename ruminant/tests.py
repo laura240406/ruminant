@@ -881,6 +881,60 @@ def twofish_256_decrypt():
     )
 
 
+@test("Cryptography", "Serpent 128-bit encrypt")
+def serpent_128_encrypt():
+    cipher = crypto.Serpent(bytes.fromhex("000102030405060708090a0b0c0d0e0f"))
+    assert_eq(
+        cipher.encrypt(bytes.fromhex("33b3dc87eddd9b0f6a1f407d14919365")).hex(),
+        "00112233445566778899aabbccddeeff",
+    )
+
+
+@test("Cryptography", "Serpent 128-bit decrypt")
+def serpent_128_decrypt():
+    cipher = crypto.Serpent(bytes.fromhex("000102030405060708090a0b0c0d0e0f"))
+    assert_eq(
+        cipher.decrypt(bytes.fromhex("00112233445566778899aabbccddeeff")).hex(),
+        "33b3dc87eddd9b0f6a1f407d14919365",
+    )
+
+
+@test("Cryptography", "Serpent 192-bit encrypt")
+def serpent_192_encrypt():
+    cipher = crypto.Serpent(bytes.fromhex("000102030405060708090a0b0c0d0e0f1011121314151617"))
+    assert_eq(
+        cipher.encrypt(bytes.fromhex("4528caccb954d450655e8cfd71cbfac7")).hex(),
+        "00112233445566778899aabbccddeeff",
+    )
+
+
+@test("Cryptography", "Serpent 192-bit decrypt")
+def serpent_192_decrypt():
+    cipher = crypto.Serpent(bytes.fromhex("000102030405060708090a0b0c0d0e0f1011121314151617"))
+    assert_eq(
+        cipher.decrypt(bytes.fromhex("00112233445566778899aabbccddeeff")).hex(),
+        "4528caccb954d450655e8cfd71cbfac7",
+    )
+
+
+@test("Cryptography", "Serpent 256-bit encrypt")
+def serpent_256_encrypt():
+    cipher = crypto.Serpent(bytes.fromhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    assert_eq(
+        cipher.encrypt(bytes.fromhex("3da46ffa6f4d6f30cd258333e5a61369")).hex(),
+        "00112233445566778899aabbccddeeff",
+    )
+
+
+@test("Cryptography", "Serpent 256-bit decrypt")
+def serpent_256_decrypt():
+    cipher = crypto.Serpent(bytes.fromhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    assert_eq(
+        cipher.decrypt(bytes.fromhex("00112233445566778899aabbccddeeff")).hex(),
+        "3da46ffa6f4d6f30cd258333e5a61369",
+    )
+
+
 @test("Cryptography", "Poly1305")
 def poly1305():
     for key, msg, tag in (
