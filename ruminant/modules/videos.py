@@ -4145,7 +4145,7 @@ class AsfModule(module.RuminantModule):
                 obj["data"]["codec-entries"] = []
                 for i in range(0, obj["data"]["codec-entry-count"]):
                     codec = {}
-                    codec["type"] = utils.unraw(self.buf.ru16l(), 2, {1: "Audio", 2: "Video"})
+                    codec["type"] = utils.unraw(self.buf.ru16l(), 2, {1: "Video", 2: "Audio"})
                     codec["name"] = self.buf.rs(self.buf.ru16l() << 1, "utf16")
                     codec["description"] = self.buf.rs(self.buf.ru16l() << 1, "utf16")
                     codec["information"] = self.buf.rh(self.buf.ru16l())
@@ -4218,6 +4218,406 @@ class AsfModule(module.RuminantModule):
 
         return obj
 
+    def parse_streams(self, objects: list[dict]) -> dict:
+        streams: dict = {}
+
+        header_object = None
+        data_object = None
+        for obj in objects:
+            match obj.get("name"):
+                case "Header":
+                    header_object = obj
+                case "Data":
+                    data_object = obj
+
+        if header_object is None or data_object is None:
+            return streams
+
+        max_packet_size = 0
+        stream_props: dict[int, dict] = {}
+        for subobj in header_object["data"]["subobjects"]:
+            match subobj.get("name"):
+                case "File Properties":
+                    max_packet_size = subobj["data"]["max-data-packet-size"]
+                case "Stream Properties Object":
+                    stream_props[subobj["data"]["flags"]["stream-number"]] = subobj["data"]
+
+        def read_coded(length_type: int) -> int:
+            match length_type:
+                case 1:
+                    return self.buf.ru8()
+                case 2:
+                    return self.buf.ru16l()
+                case 3:
+                    return self.buf.ru32l()
+                case _:
+                    return 0
+
+        media_objects: dict[int, list[bytearray]] = {}
+        active: dict[tuple[int, int], bytearray] = {}
+        with self.buf:
+            self.buf.seek(data_object["offset"] + 50)
+
+            for _ in range(0, data_object["data"]["total-packet-count"]):
+                packet_start = self.buf.tell()
+
+                temp = self.buf.ru8()
+                if temp & 0x80:
+                    if ((temp >> 5) & 0x03) == 0:
+                        self.buf.skip(temp & 0x0f)
+                    length_type_flags = self.buf.ru8()
+                else:
+                    length_type_flags = temp
+
+                property_flags = self.buf.ru8()
+
+                multiple_payloads = bool(length_type_flags & 0x01)
+                sequence_type = (length_type_flags >> 1) & 0x03
+                padding_length_type = (length_type_flags >> 3) & 0x03
+                packet_length_type = (length_type_flags >> 5) & 0x03
+
+                replicated_data_length_type = property_flags & 0x03
+                offset_into_media_object_length_type = (property_flags >> 2) & 0x03
+                media_object_number_length_type = (property_flags >> 4) & 0x03
+
+                packet_length = read_coded(packet_length_type) or max_packet_size
+                read_coded(sequence_type)
+                padding_length = read_coded(padding_length_type)
+                self.buf.skip(6)
+
+                packet_end = packet_start + packet_length
+                payload_end = packet_end - padding_length
+
+                if multiple_payloads:
+                    payload_flags = self.buf.ru8()
+                    payload_count = payload_flags & 0x3f
+                    payload_length_type = (payload_flags >> 6) & 0x03
+                else:
+                    payload_count = 1
+                    payload_length_type = 0
+
+                for _ in range(0, payload_count):
+                    stream_number = self.buf.ru8() & 0x7f
+                    media_object_number = read_coded(media_object_number_length_type)
+                    offset_into_media_object = read_coded(offset_into_media_object_length_type)
+                    replicated_data_length = read_coded(replicated_data_length_type)
+
+                    if replicated_data_length == 1:
+                        self.buf.skip(1)
+                        payload_length = read_coded(payload_length_type) if multiple_payloads else payload_end - self.buf.tell()
+                        end = self.buf.tell() + payload_length
+                        while self.buf.tell() < end:
+                            sub_length = self.buf.ru8()
+                            sub_data = self.buf.read(sub_length)
+                            media_objects.setdefault(stream_number, []).append(bytearray(sub_data))
+                            active.pop((stream_number, media_object_number), None)
+                            media_object_number += 1
+                    else:
+                        self.buf.skip(replicated_data_length)
+                        payload_length = read_coded(payload_length_type) if multiple_payloads else payload_end - self.buf.tell()
+                        data = self.buf.read(payload_length)
+                        key = (stream_number, media_object_number)
+                        if offset_into_media_object == 0 or key not in active:
+                            obj_buf = bytearray()
+                            media_objects.setdefault(stream_number, []).append(obj_buf)
+                            active[key] = obj_buf
+                        else:
+                            obj_buf = active[key]
+                        if offset_into_media_object > len(obj_buf):
+                            obj_buf.extend(b"\x00" * (offset_into_media_object - len(obj_buf)))
+                        obj_buf[offset_into_media_object : offset_into_media_object + len(data)] = data
+
+                self.buf.seek(packet_end)
+
+        def read_start_code_units(data: bytes, reader) -> list[dict]:
+            buf = Buf(data)
+            units: list[dict] = []
+            for offset, length in FFMpreg.find_start_codes(buf):
+                buf.seek(offset)
+                buf.pasunit(length)
+                units.append(reader(buf))
+                buf.sapunit()
+            return units
+
+        def read_all_units(data: bytes, reader) -> list[dict]:
+            buf = Buf(data)
+            units: list[dict] = []
+            while buf.hasunit():
+                units.append(reader(buf))
+            return units
+
+        def get_ranges(stream: dict, count: int) -> list[int]:
+            return utils.expand_ranges(secrets.get_parameter("0", stream, "ranges"), 0, count - 1) or [] if count > 0 else []
+
+        for stream_number, props in stream_props.items():
+            samples = media_objects.get(stream_number, [])
+            stream: dict = {
+                "type": props["stream-type"]["name"],
+                "sample-count": len(samples),
+            }
+
+            if stream["type"] == "Video Media":
+                format_data = props["type-specific-data"]["format-data"]
+                compression_id = format_data["compression-id"]
+                csd = bytes.fromhex(format_data["codec-specific-data"]) if format_data["codec-specific-data"] else b""
+                stream["codec"] = compression_id
+
+                match compression_id.upper():
+                    case "H264" | "AVC1" | "X264":
+                        state: dict = {}
+                        nal_length_size = 0
+
+                        if csd.startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01")):
+                            stream["codec-data"] = {
+                                "nalus": read_start_code_units(csd, lambda b: FFMpreg.read_h264_nalu(b, state=state))
+                            }
+                        elif csd.startswith(b"\x01"):
+                            csd_buf = Buf(csd)
+                            parsed: dict = {}
+                            parsed["configuration-version"] = csd_buf.ru8()
+                            parsed["avc-profile-indication"] = csd_buf.ru8()
+                            parsed["profile-compatibility"] = csd_buf.ru8()
+                            parsed["avc-level-indication"] = csd_buf.ru8()
+                            parsed["reserved1"] = csd_buf.rb(6)
+                            parsed["length-size-minus-one"] = csd_buf.rb(2)
+                            parsed["reserved2"] = csd_buf.rb(3)
+                            parsed["sequence-parameter-set-count"] = csd_buf.rb(5)
+
+                            parsed["sequence-parameter-sets"] = []
+                            for _ in range(0, parsed["sequence-parameter-set-count"]):
+                                csd_buf.pasunit(csd_buf.ru16())
+                                parsed["sequence-parameter-sets"].append(FFMpreg.read_h264_nalu(csd_buf, state=state))
+                                csd_buf.sapunit()
+
+                            parsed["picture-parameter-set-count"] = csd_buf.ru8()
+                            parsed["picture-parameter-sets"] = []
+                            for _ in range(0, parsed["picture-parameter-set-count"]):
+                                csd_buf.pasunit(csd_buf.ru16())
+                                parsed["picture-parameter-sets"].append(FFMpreg.read_h264_nalu(csd_buf, state=state))
+                                csd_buf.sapunit()
+
+                            if (
+                                parsed["avc-profile-indication"]
+                                in (100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)
+                                and csd_buf.hasunit()
+                            ):
+                                parsed["reserved3"] = csd_buf.rb(6)
+                                parsed["chroma-format-idc"] = csd_buf.rb(2)
+                                parsed["reserved4"] = csd_buf.rb(5)
+                                parsed["bit-depth-luma-minus-eight"] = csd_buf.rb(3)
+                                parsed["reserved5"] = csd_buf.rb(5)
+                                parsed["bit-depth-chroma-minus-eight"] = csd_buf.rb(3)
+                                parsed["sequence-parameter-set-ext-count"] = csd_buf.rb(5)
+
+                                parsed["sequence-parameter-ext-sets"] = []
+                                for _ in range(0, parsed["sequence-parameter-set-ext-count"]):
+                                    csd_buf.pasunit(csd_buf.ru16())
+                                    parsed["sequence-parameter-ext-sets"].append(FFMpreg.read_h264_nalu(csd_buf, state=state))
+                                    csd_buf.sapunit()
+
+                            stream["codec-data"] = parsed
+                            nal_length_size = parsed["length-size-minus-one"] + 1
+
+                        stream["samples"] = {}
+                        for index in get_ranges(stream, len(samples)):
+                            sample_data = bytes(samples[index])
+                            if nal_length_size:
+                                sample_buf = Buf(sample_data)
+                                nalus = []
+                                while sample_buf.hasunit(nal_length_size):
+                                    nalu: dict = {"length": int.from_bytes(sample_buf.read(nal_length_size), "big")}
+                                    sample_buf.pasunit(nalu["length"])
+                                    nalu["payload"] = FFMpreg.read_h264_nalu(sample_buf, slim=True, state=state)
+                                    sample_buf.sapunit()
+                                    nalus.append(nalu)
+                                stream["samples"][index] = {"nalus": nalus}
+                            else:
+                                stream["samples"][index] = {
+                                    "nalus": read_start_code_units(
+                                        sample_data, lambda b: FFMpreg.read_h264_nalu(b, slim=True, state=state)
+                                    )
+                                }
+                    case "HEVC" | "H265" | "HVC1" | "HEV1":
+                        nal_length_size = 0
+
+                        if csd.startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01")):
+                            stream["codec-data"] = {"nalus": read_start_code_units(csd, FFMpreg.read_h265_nalu)}
+                        elif csd.startswith(b"\x01"):
+                            csd_buf = Buf(csd)
+                            parsed = {}
+                            parsed["configuration-version"] = csd_buf.ru8()
+                            parsed["general-profile-space"] = csd_buf.rb(2)
+                            parsed["general-tier-flag"] = csd_buf.rb(1)
+                            parsed["general-profile-idc"] = csd_buf.rb(5)
+                            parsed["profile-compatibility-flags"] = csd_buf.ru32()
+                            parsed["constraint-indicator-flags"] = csd_buf.ru48()
+                            parsed["level-idc"] = csd_buf.ru8()
+                            parsed["min-spatial-segmentation-idc"] = csd_buf.ru16()
+                            parsed["parallelism-type"] = csd_buf.ru8()
+                            parsed["chroma-format"] = csd_buf.ru8()
+                            parsed["reserved1"] = csd_buf.rb(5)
+                            parsed["bit-depth-luma-minus-eight"] = csd_buf.rb(3)
+                            parsed["reserved2"] = csd_buf.rb(5)
+                            parsed["bit-depth-chroma-minus-eight"] = csd_buf.rb(3)
+                            parsed["avg-frame-rate"] = csd_buf.rfp16()
+                            parsed["constant-frame-rate"] = csd_buf.rb(2)
+                            parsed["num-temporal-layers"] = csd_buf.rb(3)
+                            parsed["temporal-id-nested"] = csd_buf.rb(1)
+                            parsed["length-size-minus-one"] = csd_buf.rb(2)
+                            parsed["array-count"] = csd_buf.ru8()
+                            parsed["arrays"] = []
+                            for _ in range(0, parsed["array-count"]):
+                                array: dict = {}
+                                array["array-completeness"] = csd_buf.rb(1)
+                                array["reserved"] = csd_buf.rb(1)
+                                array["nal-unit-type"] = utils.unraw(csd_buf.rb(6), 1, FFMpreg.H265_NAL_UNIT_TYPES, True)
+                                array["nalu-count"] = csd_buf.ru16()
+                                array["nalus"] = []
+                                for _ in range(0, array["nalu-count"]):
+                                    entry: dict = {"nalu-length": csd_buf.ru16()}
+                                    csd_buf.pasunit(entry["nalu-length"])
+                                    entry["nalu"] = FFMpreg.read_h265_nalu(csd_buf)
+                                    csd_buf.sapunit()
+                                    array["nalus"].append(entry)
+                                parsed["arrays"].append(array)
+                            stream["codec-data"] = parsed
+                            nal_length_size = parsed["length-size-minus-one"] + 1
+
+                        stream["samples"] = {}
+                        for index in get_ranges(stream, len(samples)):
+                            sample_data = bytes(samples[index])
+                            if nal_length_size:
+                                sample_buf = Buf(sample_data)
+                                nalus = []
+                                while sample_buf.hasunit(nal_length_size):
+                                    nalu = {"length": int.from_bytes(sample_buf.read(nal_length_size), "big")}
+                                    sample_buf.pasunit(nalu["length"])
+                                    nalu["payload"] = FFMpreg.read_h265_nalu(sample_buf)
+                                    sample_buf.sapunit()
+                                    nalus.append(nalu)
+                                stream["samples"][index] = {"nalus": nalus}
+                            else:
+                                stream["samples"][index] = {"nalus": read_start_code_units(sample_data, FFMpreg.read_h265_nalu)}
+                    case "VVC1" | "H266" | "VVI1":
+                        if csd:
+                            stream["codec-data"] = {"nalus": read_start_code_units(csd, FFMpreg.read_h266_nalu)}
+                        stream["samples"] = {
+                            index: {"nalus": read_start_code_units(bytes(samples[index]), FFMpreg.read_h266_nalu)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "MPEG2" | "MPG2" | "MP2V" | "MMES":
+                        if csd:
+                            stream["codec-data"] = {"packets": read_start_code_units(csd, FFMpreg.read_mpeg2_packet)}
+                        stream["samples"] = {
+                            index: {"packets": read_start_code_units(bytes(samples[index]), FFMpreg.read_mpeg2_packet)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "MP4V" | "MP42" | "MP43" | "MP4S" | "M4S2" | "DIVX" | "DX50" | "XVID" | "FMP4":
+                        if csd:
+                            stream["codec-data"] = {"packets": read_start_code_units(csd, FFMpreg.read_mpeg4p2_packet)}
+                        stream["samples"] = {
+                            index: {"packets": read_start_code_units(bytes(samples[index]), FFMpreg.read_mpeg4p2_packet)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "VP80":
+                        stream["samples"] = {
+                            index: FFMpreg.read_vp8_packet(Buf(bytes(samples[index])))
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "VP90":
+                        stream["samples"] = {
+                            index: FFMpreg.read_vp9_packet(Buf(bytes(samples[index])))
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "AV01":
+                        if csd:
+                            stream["codec-data"] = {"obus": read_all_units(csd, FFMpreg.read_av1_obu)}
+                        stream["samples"] = {
+                            index: {"obus": read_all_units(bytes(samples[index]), FFMpreg.read_av1_obu)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "AV02":
+                        if csd:
+                            stream["codec-data"] = {"obus": read_all_units(csd, FFMpreg.read_av2_obu)}
+                        stream["samples"] = {
+                            index: {"obus": read_all_units(bytes(samples[index]), FFMpreg.read_av2_obu)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "DRAC":
+                        stream["samples"] = {
+                            index: {"packets": read_all_units(bytes(samples[index]), FFMpreg.read_dirac_packet)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case "APCH" | "APCN" | "APCS" | "APCO" | "AP4H" | "AP4X":
+                        stream["samples"] = {
+                            index: FFMpreg.read_prores_packet(Buf(bytes(samples[index])))
+                            for index in get_ranges(stream, len(samples))
+                        }
+            elif stream["type"] == "Audio Media":
+                codec_id = props["type-specific-data"]["codec-id"]
+                stream["codec-id"] = codec_id
+                csd = (
+                    bytes.fromhex(props["type-specific-data"]["codec-specific-data"])
+                    if props["type-specific-data"]["codec-specific-data"]
+                    else b""
+                )
+
+                match codec_id:
+                    case 0x0050:  # MP2
+                        stream["samples"] = {
+                            index: {"frames": read_all_units(bytes(samples[index]), FFMpreg.read_mp2_frame)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case 0x0055:  # MP3
+                        stream["samples"] = {
+                            index: {"frames": read_all_units(bytes(samples[index]), FFMpreg.read_mp3_frame)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case 0x2000:  # AC-3
+                        stream["samples"] = {
+                            index: {"frames": read_all_units(bytes(samples[index]), FFMpreg.read_ac3_frame)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case 0x2001:  # DTS
+                        stream["samples"] = {
+                            index: {"frames": read_all_units(bytes(samples[index]), FFMpreg.read_dts_frame)}
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case 0xF1AC:  # FLAC
+                        if csd:
+                            stream["codec-data"] = chew(Buf(csd))
+                        stream["samples"] = {
+                            index: chew(Buf(bytes(samples[index])), blob_mode=True)
+                            for index in get_ranges(stream, len(samples))
+                        }
+                    case 0x704F:  # Opus
+                        if len(csd) >= 19:
+                            csd_buf = Buf(csd)
+                            csd_buf.skip(8)
+                            channel_count = csd_buf.ru8()
+                            parsed = {
+                                "version": csd_buf.ru8(),
+                                "channel-count": channel_count,
+                                "pre-skip": csd_buf.ru16l(),
+                                "input-sample-rate": csd_buf.ru32l(),
+                                "output-gain": csd_buf.ri16() / 256,
+                            }
+                            mapping = csd_buf.ru8()
+                            parsed["channel-mapping"] = mapping
+                            if mapping > 0:
+                                parsed["stream-count"] = csd_buf.ru8()
+                                parsed["coupled-count"] = csd_buf.ru8()
+                                parsed["channel-mapping-table"] = [csd_buf.ru8() for _ in range(0, channel_count)]
+                            stream["codec-data"] = parsed
+                        stream["samples"] = {
+                            index: chew(Buf(bytes(samples[index])), blob_mode=True)
+                            for index in get_ranges(stream, len(samples))
+                        }
+
+            streams[stream_number] = stream
+
+        return streams
+
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
         meta["type"] = "asf"
@@ -4225,6 +4625,12 @@ class AsfModule(module.RuminantModule):
         meta["objects"] = []
         while self.buf.available() > 0:
             meta["objects"].append(self.read_object())
+
+        try:
+            meta["streams"] = self.parse_streams(meta["objects"])
+        except Exception as e:
+            if module.debug:
+                raise e
 
         return meta
 
