@@ -80,39 +80,20 @@ def blob_callback(to_extract: list[tuple[int, str]], extract_all: bool) -> Calla
 
 
 # process a file
-def process(file, walk):
-    if not walk:
-        # shortcut if walk mode isn't needed
-        global use_mmap
-        if use_mmap:
-            try:
-                mm = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
-            except Exception:
-                use_mmap = False
-                return process(file, walk)
+def process(file):
+    global use_mmap
+    if use_mmap:
+        try:
+            mm = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+        except Exception:
+            use_mmap = False
+            return process(file)
 
-            with mm:
-                if slim:
-                    return json.dumps(
-                        modules.chew(
-                            mm, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
-                        ),
-                        separators=(",", ":"),
-                        ensure_ascii=False,
-                    )
-                else:
-                    return json.dumps(
-                        modules.chew(
-                            mm, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
-                        ),
-                        indent=2,
-                        ensure_ascii=False,
-                    )
-        else:
+        with mm:
             if slim:
                 return json.dumps(
                     modules.chew(
-                        file, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
+                        mm, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
                     ),
                     separators=(",", ":"),
                     ensure_ascii=False,
@@ -120,84 +101,28 @@ def process(file, walk):
             else:
                 return json.dumps(
                     modules.chew(
-                        file, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
+                        mm, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
                     ),
                     indent=2,
                     ensure_ascii=False,
                 )
-
-    # we do a binwalk style walk now
-    buf = Buf(file)
-    unknown = 0
-
-    data = []
-    while buf.available():
-        entry = None
-
-        with buf:
-            try:
-                entry = modules.chew(
-                    file, True, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
-                )
-                assert entry["type"] != "unknown"
-            except Exception:
-                entry = None
-
-        if entry is not None:
-            # we finally parsed something
-            if unknown > 0:
-                # add the previous unknown range to the data first
-                data.append({
-                    "type": "unknown",
-                    "length": unknown,
-                    "offset": buf.tell() - unknown,
-                    "blob-id": modules.blob_id,
-                })
-                modules.blob_id += 1
-                unknown = 0
-
-            # now add the parsed entry
-            data.append(entry)
-            buf.skip(entry["length"])
-        else:
-            # nothing found, skip one byte
-            unknown += 1
-            buf.skip(1)
-
-    # trailing unknown segment?
-    if unknown > 0:
-        data.append({
-            "type": "unknown",
-            "length": unknown,
-            "offset": buf.tell() - unknown,
-            "blob-id": modules.blob_id,
-        })
-
-    # --extract-blob logic for the walk mode
-    for entry in data:
-        for k, v in to_extract:
-            if k == entry["blob-id"]:
-                buf.seek(entry["offset"])
-                with open(v, "wb") as file:
-                    length = entry["length"]
-
-                    while length:
-                        blob = buf.read(min(1 << 24, length))
-                        file.write(blob)
-                        length -= len(blob)
-
-    if slim:
-        return json.dumps(
-            {"type": "walk", "length": buf.size(), "entries": data},
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
     else:
-        return json.dumps(
-            {"type": "walk", "length": buf.size(), "entries": data},
-            indent=2,
-            ensure_ascii=False,
-        )
+        if slim:
+            return json.dumps(
+                modules.chew(
+                    file, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
+                ),
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+        else:
+            return json.dumps(
+                modules.chew(
+                    file, blob_callback=blob_callback(to_extract, extract_all), parameters=parameters, shallow=shallow
+                ),
+                indent=2,
+                ensure_ascii=False,
+            )
 
 
 def main(*args, **kwargs):
@@ -266,13 +191,6 @@ def _main(dev=False):
         nargs=1,
         action="append",
         help="Supply a parameter file",
-    )
-
-    parser.add_argument(
-        "--walk",
-        "-w",
-        action="store_true",
-        help="Walk the file binwalk-style and look for parsable data",
     )
 
     parser.add_argument("--extract-all", action="store_true", help="Extract all blobs to blobs/{id}.bin")
@@ -450,7 +368,7 @@ def _main(dev=False):
         file.seek(0)
 
         with file:
-            print(process(file, args.walk))
+            print(process(file))
     else:
         if os.path.isdir(args.file):
             # fake json so it prints for each file the moment it has been parsed
@@ -495,9 +413,9 @@ def _main(dev=False):
                             print(f'    {{\n      "path": {json.dumps(file)},\n      "data": {{')
 
                         if slim:
-                            print(process(fd, args.walk)[1:-1], end="")
+                            print(process(fd)[1:-1], end="")
                         else:
-                            print("\n".join(["      " + x for x in process(fd, args.walk).split("\n")[1:-1]]))
+                            print("\n".join(["      " + x for x in process(fd).split("\n")[1:-1]]))
 
                         if slim:
                             print("}}", end="")
@@ -514,7 +432,7 @@ def _main(dev=False):
         else:
             try:
                 with open(args.file, "rb") as file:
-                    print(process(file, args.walk))
+                    print(process(file))
             except FileNotFoundError:
                 print("File not found.", file=sys.stderr)
                 exit(1)

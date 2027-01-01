@@ -85,7 +85,7 @@ class Buf(object):
     def peek(self, length: int) -> bytes:
         """Read length bytes without changing any internal state."""
         if self.unit is not None:
-            unit = max(self.unit - length, 0)
+            unit = self.unit - length
             assert unit >= 0, f"unit overread by {-unit} byte{'s' if unit != -1 else ''}"
 
         pos = self.tell()
@@ -99,8 +99,9 @@ class Buf(object):
             raise ValueError("unaligned")
 
         if self.unit is not None:
-            self.unit = max(self.unit - length, 0)
-            assert self.unit >= 0, f"unit overread by {-self.unit} byte{'s' if self.unit != -1 else ''}"
+            unit = self.unit - length
+            self.unit = max(unit, 0)
+            assert unit >= 0, f"unit overread by {-unit} byte{'s' if unit != -1 else ''}"
         self.seek(length, 1)
 
     def _checkunit(self):
@@ -250,7 +251,7 @@ class Buf(object):
 
     def subunit(self) -> SubWrapper:
         """Return sub buffer with the limits of the current unit."""
-        return self.sub(self.unit if self.unit is not None else self.buf.available())
+        return self.sub(self.unit if self.unit is not None else self.available())
 
     def cut(self) -> SubWrapper:
         """Return sub buffer with the remaining bytes."""
@@ -263,7 +264,7 @@ class Buf(object):
             chunk = self.read(min(buf_length, self.unit if self.unit else self.available()))
             buf += chunk
 
-            if (self.unit is not None and self.unit <= 0) or len(chunk) == 0:
+            if not self.hasunit() or len(chunk) == 0:
                 raise ValueError(f"pattern {s.hex()} not found")
 
             if s not in buf:
@@ -526,35 +527,35 @@ class Buf(object):
 
     def pfp16(self) -> float:
         """Peek an 8.8 unsigned big-endian fixed point number."""
-        return self.ru16() / 256
+        return self.pu16() / 256
 
     def pfp32(self) -> float:
         """Peek a 16.16 unsigned big-endian fixed point number."""
-        return self.ru32l() / 65536
+        return self.pu32() / 65536
 
     def psfp16(self) -> float:
         """Peek an 8.8 signed big-endian fixed point number."""
-        return self.ri16l() / 256
+        return self.pi16() / 256
 
     def psfp32(self) -> float:
         """Peek a 16.16 signed big-endian fixed point number."""
-        return self.ri32l() / 65536
+        return self.pi32() / 65536
 
     def pfp16l(self) -> float:
         """Peek an 8.8 unsigned little-endian fixed point number."""
-        return self.ru16l() / 256
+        return self.pu16l() / 256
 
     def pfp32l(self) -> float:
         """Peek a 16.16 unsigned little-endian fixed point number."""
-        return self.ru32l() / 65536
+        return self.pu32l() / 65536
 
     def psfp16l(self) -> float:
         """Peek an 8.8 signed little-endian fixed point number."""
-        return self.ri16l() / 256
+        return self.pi16l() / 256
 
     def psfp32l(self) -> float:
         """Peek a 16.16 signed little-endian fixed point number."""
-        return self.ri32l() / 65536
+        return self.pi32l() / 65536
 
     def rh(self, length):
         return self.read(length).hex()
