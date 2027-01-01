@@ -778,7 +778,7 @@ class ICCProfileModule(module.RuminantModule):
                     tag["data"]["support-division"] = self.buf.rs(64, "latin-1").rstrip("\x00")
                     tag["data"]["von-kries-flag"] = self.buf.ru32()
                 case _:
-                    tag["data"]["unkown"] = True
+                    tag["data"]["unknown"] = True
 
         return tag
 

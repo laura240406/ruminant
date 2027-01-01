@@ -3559,7 +3559,6 @@ class PcapNgModule(module.RuminantModule):
 
             config["cipher-suites"] = []
             self.buf.pasunit(self.buf.ru16())
-            print(self.buf.unit)
 
             while self.buf.hasunit(4):
                 config["cipher-suites"].append({

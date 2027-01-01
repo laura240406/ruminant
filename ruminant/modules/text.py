@@ -91,7 +91,7 @@ class EmptyModule(module.RuminantModule):
 
 @module.register
 class ZeroesModule(module.RuminantModule):
-    priorty = 2
+    priority = 2
     desc = "Files containing only zero bytes."
 
     @staticmethod

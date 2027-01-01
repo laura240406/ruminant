@@ -27,7 +27,7 @@ from .buf import Buf, _decode, UnitException
 from .modules import chew
 from .module import debug
 from .crypto import native_mode
-from . import ruminant_types
+from . import ruminant_types, secrets
 import uuid
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
@@ -3076,3 +3076,90 @@ def djvu_bzz_decompress(data: bytes) -> bytes:
         out.extend(buf[: size - 1])
 
     return bytes(out)
+
+
+class TreeOutputter(object):
+    def __init__(self, target):
+        self.fd = tempfd()
+        self.target = target
+
+    @classmethod
+    def request(cls, dick, key="tar"):
+        index = secrets.get_parameter(register_dict=dick, register_name=key)
+
+        if index is None:
+            return None
+
+        return cls(dick[key])
+
+    def add_file(self, name: str, buf: Buf, block_size: int = 2**24):
+        name = name.replace("\x00", "_").replace("/", "_")
+        bname = name.encode("utf-8")
+        if len(bname) > 100:
+            raise ValueError(f"Name {name} is too long")
+
+        hdr = bytearray()
+        hdr += bname + bytes(100 - len(bname))
+        hdr += b"0000644\x00"
+        hdr += b"0001000\x00"
+        hdr += b"0001000\x00"
+
+        blength = oct(buf.available())[2:].zfill(7).encode("utf-8") + b"\x00"
+
+        hdr += blength + bytes(12 - len(blength))
+
+        hdr += b"00000000000\x00"
+        hdr += b"        "
+        hdr += b"0"
+        hdr += bytes(100)
+
+        hdr += b"ustar\x0000"
+        hdr += bytes(512 - len(hdr))
+
+        checksum = sum(hdr)
+        hdr[148:156] = f"{checksum:06o}\x00 ".encode("ascii")
+
+        self.fd.write(hdr)
+
+        written = 0
+        while True:
+            chunk = buf.read(min(buf.available(), block_size))
+            if len(chunk) == 0:
+                break
+
+            written += len(chunk)
+
+            self.fd.write(chunk)
+
+        if written % 512:
+            self.fd.write(bytes(512 - (written % 512)))
+
+    def add_directory(self, name: str):
+        bname = name.encode("utf-8")
+        if len(bname) > 100:
+            raise ValueError(f"Name {name} is too long")
+
+        hdr = bytearray()
+        hdr += bname + bytes(100 - len(bname))
+        hdr += b"0000755\x00"
+        hdr += b"0001000\x00"
+        hdr += b"0001000\x00"
+        hdr += b"00000000000\x00"
+        hdr += b"00000000000\x00"
+        hdr += b"        "
+        hdr += b"0"
+        hdr += bytes(100)
+
+        hdr += b"ustar\x0000"
+        hdr += bytes(512 - len(hdr))
+
+        checksum = sum(hdr)
+        hdr[148:156] = f"{checksum:06o}\x00 ".encode("ascii")
+
+        self.fd.write(hdr)
+
+    def finalize(self):
+        self.fd.write(bytes(1024))
+        self.fd.seek(0)
+
+        self.target["blob"] = chew(self.fd, blob_mode=True)

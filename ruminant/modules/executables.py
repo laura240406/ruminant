@@ -434,7 +434,7 @@ class JavaClassModule(module.RuminantModule):
             case b"@":
                 return self.read_annotation()
             case _:
-                raise ValueError(f"Unkown tag type '{tag.decode('latin-1')}'")
+                raise ValueError(f"Unknown tag type '{tag.decode('latin-1')}'")
 
     def read_annotation(self, val=None):
         if val is None:

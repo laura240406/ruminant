@@ -660,7 +660,7 @@ class Ole2Module(module.RuminantModule):
                 chars.append(alphabet[packed & 0x3f])
                 chars.append(alphabet[(packed >> 6) & 0x3f])
             else:
-                literal = unit - 0x4800
+                literal = unit - 0x4800 + 61
                 chars.append(chr(literal) if literal < 0x110000 else "?")
 
         if not saw_packed:
@@ -713,7 +713,9 @@ class Ole2Module(module.RuminantModule):
 
         return entry
 
-    def build_tree(self, entries: list[dict], mini_stream_buf: Buf | None, root_id: int, visited: set[int]) -> list[dict]:
+    def build_tree(
+        self, entries: list[dict], mini_stream_buf: Buf | None, root_id: int, visited: set[int], tar: utils.TreeOutputter
+    ) -> list[dict]:
         children: list[dict] = []
         stack: list[int] = []
         curr = root_id
@@ -733,17 +735,29 @@ class Ole2Module(module.RuminantModule):
             if entry["type"] != "Empty":
                 node = dict(entry)
                 if node["type"] in ("User storage", "Root storage"):
-                    node["children"] = self.build_tree(entries, mini_stream_buf, node["root"], visited)
+                    node["children"] = self.build_tree(entries, mini_stream_buf, node["root"], visited, tar)
                 elif node["type"] == "User stream":
                     size = node["size"]
+                    name = node.get("decoded-name", node["name"])
                     if size == 0:
                         node["blob"] = chew(b"")
+
+                        if tar:
+                            tar.add_file(name, Buf(b""))
                     elif size < self.min_standard_size and mini_stream_buf is not None:
                         with self.read_mini(mini_stream_buf, node["start"], size) as fd:
                             node["blob"] = chew(fd)
+
+                            fd.seek(0)
+                            if tar:
+                                tar.add_file(name, Buf(fd))
                     else:
                         with self.read_chain(node["start"], size) as fd:
                             node["blob"] = chew(fd)
+
+                            fd.seek(0)
+                            if tar:
+                                tar.add_file(name, Buf(fd))
 
                 children.append(node)
 
@@ -825,18 +839,23 @@ class Ole2Module(module.RuminantModule):
             while dir_buf.available() >= 128:
                 entries.append(self.read_direntry(dir_buf, major_version))
 
+        tar = utils.TreeOutputter.request(meta)
+
         if entries:
             root = dict(entries[0])
             visited: set[int] = {0}
             if root["start"] >= 0 and root["size"] > 0:
                 with self.read_chain(root["start"], root["size"]) as mini_fd:
-                    root["children"] = self.build_tree(entries, Buf(mini_fd), root["root"], visited)
+                    root["children"] = self.build_tree(entries, Buf(mini_fd), root["root"], visited, tar)
             else:
-                root["children"] = self.build_tree(entries, None, root["root"], visited)
+                root["children"] = self.build_tree(entries, None, root["root"], visited, tar)
 
             meta["root"] = root
         else:
             meta["root"] = None
+
+        if tar:
+            tar.finalize()
 
         last_sector = -1
         for i, val in enumerate(self.sector_fat):
