@@ -695,7 +695,7 @@ class MidiModule(module.RuminantModule):
 
         meta["format"] = utils.unraw(
             self.buf.ru16(),
-            1,
+            2,
             {
                 0x0000: "Single track",
                 0x0001: "Multiple tracks",

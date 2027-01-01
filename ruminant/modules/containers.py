@@ -366,8 +366,9 @@ class ZipModule(module.RuminantModule):
                         ),
                     }
                 case "MS-DOS / FAT" | "Windows NTFS":
+                    self.buf.skip(2)
                     file["meta"]["external-attributes"]["st-mode"] = utils.unpack_flags(
-                        self.buf.ru16l(),
+                        file["meta"]["external-attributes"]["dos-attributes"],
                         (
                             (0, "read-only"),
                             (1, "hidden"),
@@ -430,7 +431,7 @@ class ZipModule(module.RuminantModule):
                         if flags & 0x04 and self.buf.hasunit():
                             payload["atime"] = utils.unix_to_date(self.buf.ru32l())
                     case 0x7875:
-                        entry["type"] = "Unicode Path"
+                        entry["type"] = "Info-ZIP New Unix"
                         payload["version"] = self.buf.ru8()
                         payload["uid"] = int.from_bytes(self.buf.read(self.buf.ru8()), "little")
                         payload["gid"] = int.from_bytes(self.buf.read(self.buf.ru8()), "little")
@@ -440,7 +441,7 @@ class ZipModule(module.RuminantModule):
                         payload["vendor"] = self.buf.rs(2)
                         payload["cipher"] = utils.unraw(
                             self.buf.ru8(),
-                            2,
+                            1,
                             {
                                 0x01: "AES-128",
                                 0x02: "AES-192",
@@ -458,7 +459,7 @@ class ZipModule(module.RuminantModule):
                         entry["type"] = "JAR indicator"
                     case _:
                         entry["type"] = f"Unknown (0x{hex(typ)[2:].zfill(4)})"
-                        payload = self.buf.rh(self.buf.unit)
+                        entry["payload"] = self.buf.rh(self.buf.unit)
                         entry["unknown"] = True
 
                 self.buf.sapunit()
@@ -653,7 +654,7 @@ class RIFFModule(module.RuminantModule):
                     offsets[i] = []
 
                 lbase = chunk["data"]["base"]
-                for j in range(0, chunk["data"]["entry-count"] - 1):
+                for j in range(0, chunk["data"]["entry-count"]):
                     offset = int.from_bytes(self.buf.read(size), "little") + lbase
                     length = int.from_bytes(self.buf.read(size), "little")
                     offsets[i].append((offset, length))
@@ -732,7 +733,7 @@ class RIFFModule(module.RuminantModule):
                             sample.append(FFMpreg.read_mpeg2_packet(self.buf))
 
                             self.buf.sapunit()
-                    case "H265" | "HVEC":
+                    case "H265" | "HEVC":
                         sample = []
 
                         for offset, length in FFMpreg.find_start_codes(self.buf):
@@ -1345,13 +1346,13 @@ class ArModule(module.RuminantModule):
             file["size"] = int("0" + self.buf.rs(10).strip())
             self.buf.skip(2)
 
-            if self.buf.tell() % 2 != 0:
-                self.buf.skip(1)
-
             self.buf.pasunit(file["size"])
             with self.buf.subunit():
                 file["content"] = chew(self.buf)
             self.buf.sapunit()
+
+            if self.buf.tell() % 2 != 0:
+                self.buf.skip(1)
 
             meta["files"].append(file)
 
@@ -1371,7 +1372,7 @@ class CpioModule(module.RuminantModule):
         meta["type"] = "cpio"
 
         meta["files"] = []
-        while self.buf.available() >= 110 and self.buf.peek(6) == b"070701":
+        while self.buf.available() >= 110 and self.buf.peek(6) in (b"070701", b"070702"):
             file = {}
             self.buf.skip(6)
             file["inode"] = int(self.buf.rs(8), 16)
@@ -1522,7 +1523,7 @@ class CabinetModule(module.RuminantModule):
         meta["header"]["file-count"] = self.buf.ru16l()
         meta["header"]["flags"] = utils.unpack_flags(
             self.buf.ru16l(),
-            ((1, "PREV_CABINET"), (2, "NEXT_CABINET"), (3, "RESERVE_PRESENT")),
+            ((0, "PREV_CABINET"), (1, "NEXT_CABINET"), (2, "RESERVE_PRESENT")),
         )
         meta["header"]["set-id"] = self.buf.ru16l()
         meta["header"]["set-offset"] = self.buf.ru16l()
@@ -1534,7 +1535,7 @@ class CabinetModule(module.RuminantModule):
             meta["header"]["reserve-size"] = self.buf.ru16l()
             meta["header"]["folder-reserve-size"] = self.buf.ru8()
             meta["header"]["data-reserve-size"] = self.buf.ru8()
-            meta["header"]["reserved"] = self.buf.rh(meta["header"]["data-reserve-size"])
+            meta["header"]["reserved"] = self.buf.rh(meta["header"]["reserve-size"])
 
         if "PREV_CABINET" in meta["header"]["flags"]["names"]:
             meta["header"]["previous-cabinet"] = self.buf.rzs()
@@ -1629,27 +1630,21 @@ class CabinetModule(module.RuminantModule):
                 date & 0x1f,
                 tme >> 11,
                 (tme >> 5) & 0x3f,
-                (tme & 0x0f) << 1,
+                (tme & 0x1f) << 1,
             ).isoformat()
             file["attribs"] = utils.unpack_flags(
                 self.buf.ru16l(),
                 (
-                    (1, "read-only"),
-                    (2, "hidden"),
-                    (3, "system"),
-                    (6, "archive"),
-                    (7, "executable"),
-                    (8, "UTF name"),
+                    (0, "read-only"),
+                    (1, "hidden"),
+                    (2, "system"),
+                    (5, "archive"),
+                    (6, "executable"),
+                    (7, "UTF name"),
                 ),
             )
             if "UTF name" in file["attribs"]["names"]:
-                name = b""
-                while self.buf.pu16l():
-                    name += self.buf.read(2)
-
-                self.buf.skip(2)
-
-                file["name"] = name.decode("utf-16le")
+                file["name"] = self.buf.rzs("utf-8")
             else:
                 file["name"] = self.buf.rzs()
 

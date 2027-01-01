@@ -231,12 +231,14 @@ class FFMpreg(object):
         lst = []
         for i in range(0, count):
             if next_scale != 0:
-                delta_scale = buf.rue()
+                delta_scale = buf.rse()
 
                 next_scale = (last_scale + delta_scale + 256) % 256
 
             lst.append(last_scale if next_scale == 0 else next_scale)
             last_scale = lst[-1]
+
+        return lst
 
     @staticmethod
     def read_h264_hrd_parameters(buf):
@@ -570,7 +572,7 @@ class FFMpreg(object):
                 if nal["unit-type"] == "Coded slice of an IDR picture":
                     nal["idr-pic-id"] = buf.rue()
 
-                temp = state["pic"].get(nal["pic-parameter-set-id"], {}).get("pic-order-cnt-type", 0)
+                temp = state["seq"].get(seq_parameter_set_id, {}).get("pic-order-cnt-type", 0)
                 if temp == 0:
                     nal["pic-order-cnt-lsb"] = buf.rb(
                         state["seq"].get(seq_parameter_set_id, {}).get("log2-max-pic-order-cnt-lsb-minus-four", 0) + 4
@@ -680,10 +682,10 @@ class FFMpreg(object):
                         for i in range(
                             0,
                             nal.get(
-                                "num-ref-idx-l0-active-minus-one",
+                                "num-ref-idx-l1-active-minus-one",
                                 state["pic"]
                                 .get(nal["pic-parameter-set-id"], {})
-                                .get("num-ref-idx-l0-default-active-minus-one", 0),
+                                .get("num-ref-idx-l1-default-active-minus-one", 0),
                             )
                             + 1,
                         ):
@@ -749,7 +751,7 @@ class FFMpreg(object):
 
                 if (
                     state["pic"].get(nal["pic-parameter-set-id"], {}).get("num-slice-groups-minus-one", 0) > 0
-                    and 3 <= state.get("slice-group-map-type", 0) <= 5
+                    and 3 <= state["pic"].get(nal["pic-parameter-set-id"], {}).get("slice-group-map-type", 0) <= 5
                 ):
                     nal["slice-group-change-cycle"] = buf.rb(
                         math.ceil(
@@ -816,27 +818,29 @@ class FFMpreg(object):
                                 nal["unknown"] = True
                     case "buffering_period":
                         nal["seq-parameter-set-id"] = buf.rue()
+                        sps = state["seq"].get(nal["seq-parameter-set-id"], {})
 
-                        v = state.get("hrd-parameters", {}).get("initial-cpb-removal-delay-length-minus-one", 0) + 1
-
-                        if state.get("nal-hrd-parameters-present-flag"):
+                        if sps.get("nal-hrd-parameters-present-flag"):
+                            v = sps.get("hrd-parameters", {}).get("initial-cpb-removal-delay-length-minus-one", 0) + 1
                             nal["nal-initial-cpb-removal-delay-and-offset"] = [
                                 (buf.rb(v), buf.rb(v))
-                                for i in range(0, state.get("hrd-parameters", {}).get("cpb-cnt-minus-one", 0) + 1)
+                                for i in range(0, sps.get("hrd-parameters", {}).get("cpb-cnt-minus-one", 0) + 1)
                             ]
 
-                        if state.get("vcl-hrd-parameters-present-flag"):
+                        if sps.get("vcl-hrd-parameters-present-flag"):
+                            v = sps.get("vcl-hrd-parameters", {}).get("initial-cpb-removal-delay-length-minus-one", 0) + 1
                             nal["vcl-initial-cpb-removal-delay-and-offset"] = [
                                 (buf.rb(v), buf.rb(v))
-                                for i in range(0, state.get("vcl-hrd-parameters", {}).get("cpb-cnt-minus-one", 0) + 1)
+                                for i in range(0, sps.get("vcl-hrd-parameters", {}).get("cpb-cnt-minus-one", 0) + 1)
                             ]
                     case "pic_timing":
-                        params = state.get("hrd-parameters", state.get("vcl-hrd-parameters", {}))
+                        sps = next(iter(state["seq"].values()), {})
+                        params = sps.get("hrd-parameters", sps.get("vcl-hrd-parameters", {}))
 
-                        if state.get("nal-hrd-parameters-present-flag") or state.get("vcl-hrd-parameters-present-flag"):
+                        if sps.get("nal-hrd-parameters-present-flag") or sps.get("vcl-hrd-parameters-present-flag"):
                             nal["cpb-removal-delay"] = buf.rb(params.get("cpb-removal-delay-length-minus-one", 0) + 1)
                             nal["dpb-output-delay"] = buf.rb(params.get("dpb-output-delay-length-minus-one", 0) + 1)
-                        if state.get("pic-struct-present-flag"):
+                        if sps.get("pic-struct-present-flag"):
                             nal["pic-struct"] = buf.rb(4)
                             nal["clock-ts"] = []
                             for i in range({0: 1, 1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3, 7: 2, 8: 3}[nal["pic-struct"]]):
@@ -1266,6 +1270,7 @@ class FFMpreg(object):
                         hrd |= FFMpreg.read_h265_hrd_parameters(
                             buf, hrd.get("cprms-present-flag", 1), nal["max-sub-layers-minus-one"]
                         )
+                        nal["hrd-parameters"].append(hrd)
 
                 nal["extension-flag"] = buf.rb(1)
                 if nal["extension-flag"]:
@@ -1647,7 +1652,6 @@ class FFMpreg(object):
 
         buf = Buf(buf.read(buf.unit).replace(b"\x00\x00\x03", b"\x00\x00"))
 
-        nal = {}
         nal["length"] = buf.available()
         nal["forbidden-zero-bit"] = buf.rb(1)
         nal["nuh-reserved-zero-bit"] = buf.rb(1)
@@ -1949,8 +1953,8 @@ class FFMpreg(object):
             case "Region Composition Segments":
                 op["data"]["region-id"] = buf.ru8()
                 op["data"]["region_version_number"] = buf.rb(4)
-                op["data"]["region_fill_flag"] = buf.rb(3)
-                op["data"]["reserved0"] = buf.rb(1)
+                op["data"]["region_fill_flag"] = buf.rb(1)
+                op["data"]["reserved0"] = buf.rb(3)
                 op["data"]["region-width"] = buf.ru16()
                 op["data"]["region-height"] = buf.ru16()
                 op["data"]["region-level-of-compatibility"] = buf.rb(3)
@@ -2261,7 +2265,9 @@ class FFMpreg(object):
                 384,
                 None,
             ],
-        ][frame["version-id"]][buf.rb(4)] * 1000
+        ][frame["version-id"]][buf.rb(4)]
+        if frame["bitrate"] is not None:
+            frame["bitrate"] *= 1000
         frame["sampling-rate"] = [[22050, 24000, 16000, None], [44100, 48000, 32000, None]][frame["version-id"]][buf.rb(2)]
         frame["padding-bit"] = buf.rb(1)
         frame["private-bit"] = buf.rb(1)
@@ -2604,7 +2610,7 @@ class FFMpreg(object):
                         frame["chroma-420-type"] = buf.rb(1)
                         frame["progressive-frame"] = buf.rb(1)
                         frame["composite-display-flag"] = buf.rb(1)
-                        buf._bits = 0
+                        buf.align()
                         frame["rest"] = buf.rh(buf.unit)
                     case _:
                         frame["unknown"] = True
@@ -2799,11 +2805,11 @@ class FFMpreg(object):
                 case "auxiliary-data":
                     packet["data"]["string"] = buf.rs(buf.unit)
                 case "sequence-header":
-                    packet["data"]["parse-paramets"] = {}
-                    packet["data"]["parse-paramets"]["major-version"] = buf.riue()
-                    packet["data"]["parse-paramets"]["minor-version"] = buf.riue()
-                    packet["data"]["parse-paramets"]["profile"] = buf.riue()
-                    packet["data"]["parse-paramets"]["level"] = buf.riue()
+                    packet["data"]["parse-parameters"] = {}
+                    packet["data"]["parse-parameters"]["major-version"] = buf.riue()
+                    packet["data"]["parse-parameters"]["minor-version"] = buf.riue()
+                    packet["data"]["parse-parameters"]["profile"] = buf.riue()
+                    packet["data"]["parse-parameters"]["level"] = buf.riue()
 
                     packet["data"]["base-video-format"] = utils.unraw(
                         buf.riue(),
@@ -3198,7 +3204,7 @@ class FFMpreg(object):
                     obj: dict = {}
                     obj["id"] = buf.ru16()
                     obj["window-id"] = buf.ru8()
-                    obj["flags"] = utils.unpack_flags(buf.ru8(), ((0, "force-crop-present"),))
+                    obj["flags"] = utils.unpack_flags(buf.ru8(), ((7, "force-crop-present"),))
                     obj["x-pos"] = buf.ru16()
                     obj["y-pos"] = buf.ru16()
 
@@ -3345,7 +3351,7 @@ class FFMpreg(object):
             frame["substream"]["size"] = buf.rb(20 if frame["substream"]["wide"] else 16)
 
             buf.align()
-            buf.skip(buf.tell() - base + frame["substream"]["size"] + 1)
+            buf.skip(frame["substream"]["size"] + 1 - (buf.tell() - base))
 
         return frame
 
@@ -3401,6 +3407,7 @@ class FFMpreg(object):
         packet["show-existing-frame"] = buf.rb(1)
         if packet["show-existing-frame"]:
             packet["frame-to-show-map-idx"] = buf.rb(3)
+            return packet
         packet["inter-frame"] = buf.rb(1)
         packet["show-frame"] = buf.rb(1)
         packet["error-resilient-mode"] = buf.rb(1)
@@ -3504,11 +3511,11 @@ class FFMpreg(object):
         if buf.unit == 0:
             return {}
 
-        tag = buf.ru24()
-        packet["key-frame"] = bool(tag & 0x800000)
-        packet["version"] = (tag >> 20) & 0x07
-        packet["show-frame"] = bool(tag & 0x80000)
-        packet["first-partition-size"] = tag & 0x7ffff
+        tag = buf.ru24l()
+        packet["key-frame"] = not bool(tag & 0x01)
+        packet["version"] = (tag >> 1) & 0x07
+        packet["show-frame"] = bool(tag & 0x10)
+        packet["first-partition-size"] = tag >> 5
 
         if packet["key-frame"]:
             assert buf.ru24() == 0x9d012a

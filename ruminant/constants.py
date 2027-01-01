@@ -7601,7 +7601,6 @@ CPYTHON_MAGICS = {
     60717: "Python 2.2:",
     62011: "Python 2.3a0:",
     62021: "Python 2.3a0:",
-    62011: "Python 2.3a0:",
     62041: "Python 2.4a0:",
     62051: "Python 2.4a3:",
     62061: "Python 2.4b1:",

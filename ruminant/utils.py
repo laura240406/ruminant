@@ -30,6 +30,7 @@ from .crypto import native_mode
 from . import ruminant_types, secrets
 import uuid
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 from datetime import datetime, timezone, timedelta
 import zlib
 import bz2
@@ -105,14 +106,13 @@ def xml_to_dict(string, fail=False):
 
 # read only one XML document from a buf with other stuff trailing it
 def read_xml(buf, chunk_size=4096):
-    parser = ET.XMLPullParser(events=("start", "end"))
-    content = b""
-    root_seen = False
-    root = None
+    parser = xml.parsers.expat.ParserCreate()
+    content = bytearray()
     bak = buf.backup()
+    end_pos = None
 
     try:
-        while True:
+        while end_pos is None:
             chunk = buf.read(
                 min(
                     buf.unit if buf.unit is not None else 2**64,
@@ -120,29 +120,37 @@ def read_xml(buf, chunk_size=4096):
                     chunk_size,
                 )
             )
-            if not chunk or len(chunk) == 0:
+            if not chunk:
                 break
 
-            for i in range(len(chunk)):
-                b = chunk[i : i + 1]
-                content += b
-                parser.feed(b)
+            base = len(content)
+            content.extend(chunk)
+            try:
+                parser.Parse(chunk, False)
+            except xml.parsers.expat.ExpatError as e:
+                if e.code == xml.parsers.expat.errors.XML_ERROR_JUNK_AFTER_DOC_ELEMENT:
+                    end_pos = base + parser.CurrentByteIndex
+                else:
+                    raise
+        else:
+            pass
 
-                for event, elem in parser.read_events():
-                    if event == "start" and not root_seen:
-                        root_seen = True
-                        root = elem
-                    elif event == "end" and elem is root:
-                        break
+        if end_pos is None:
+            try:
+                parser.Parse(b"", True)
+            except xml.parsers.expat.ExpatError:
+                raise ValueError("No complete XML document found")
+            end_pos = len(content)
     finally:
         # undo seeking if anything fails
         buf.restore(bak)
 
     try:
         # decode xml and do the seeking again
-        xml = xml_to_dict(content, True)
-        buf.skip(len(content))
-        return xml
+        raw = bytes(content[:end_pos])
+        xml_doc = xml_to_dict(raw, True)
+        buf.skip(len(raw))
+        return xml_doc
     except Exception:
         raise ValueError("No complete XML document found")
 
@@ -214,17 +222,17 @@ def read_protobuf(buf, length, escape=False, decode={}):
                     case "s32":
                         # bytes are actually a signed int
                         if value >> 31:
-                            value = (value ^ 0xffffffff) + 1
+                            value = -((value ^ 0xffffffff) + 1)
                     case "s64":
                         # bytes are actually a signed long
                         if value >> 63:
-                            value = (value ^ 0xffffffffffffffff) + 1
+                            value = -((value ^ 0xffffffffffffffff) + 1)
                     case "u8":
                         # bytes are actually u8s
                         value = [int.from_bytes(value[i : i + 1], "little") for i in range(0, len(value))]
                     case "u16":
                         # bytes are actually u16s
-                        value = [int.from_bytes(value[i : i + 2], "little") for i in range(0, len(value))]
+                        value = [int.from_bytes(value[i : i + 2], "little") for i in range(0, len(value), 2)]
                     case "u32":
                         # bytes are actually u32s
                         value = [int.from_bytes(value[i : i + 4], "little") for i in range(0, len(value), 4)]
@@ -236,7 +244,7 @@ def read_protobuf(buf, length, escape=False, decode={}):
                         value = [int.from_bytes(value[i : i + 1], "little", signed=True) for i in range(0, len(value))]
                     case "i16":
                         # bytes are actually i16s
-                        value = [int.from_bytes(value[i : i + 2], "little", signed=True) for i in range(0, len(value))]
+                        value = [int.from_bytes(value[i : i + 2], "little", signed=True) for i in range(0, len(value), 2)]
                     case "i32":
                         # bytes are actually i32s
                         value = [int.from_bytes(value[i : i + 4], "little", signed=True) for i in range(0, len(value), 4)]
@@ -420,7 +428,7 @@ def read_der(buf):
     constructed = bool((tag >> 5) & 0x01)
 
     # read long tag
-    if tag & 0x0f == 0x0f:
+    if tag & 0x1f == 0x1f:
         c = 0x80
         while c & 0x80:
             c = buf.ru8()
@@ -450,7 +458,7 @@ def read_der(buf):
         case 0x03:
             data["type"] = "BIT STRING"
             skip = buf.ru8()
-            bit_length = length * 8 - skip
+            bit_length = (length - 1) * 8 - skip
 
             if skip % 8 == 0:
                 # guess whether a BIT STRING that has a 8 bit aligned length actually contains nested DER
@@ -458,7 +466,7 @@ def read_der(buf):
                 with buf:
                     try:
                         # read the tag
-                        if buf.ru8() & 0x0f == 0x0f:
+                        if buf.ru8() & 0x1f == 0x1f:
                             c = 0x80
                             while c & 0x80:
                                 c = buf.ru8()
@@ -480,10 +488,10 @@ def read_der(buf):
                         data["value"] = read_der(buf)
                 else:
                     # nah, just hex
-                    data["value"] = hex(int.from_bytes(buf.readunit()))[2:].zfill((bit_length + 7) // 8)
+                    data["value"] = hex(int.from_bytes(buf.readunit(), "big"))[2:].zfill((bit_length + 3) // 4)
             else:
                 # unaligned, save as bits
-                data["value"] = hex(int.from_bytes(buf.readunit()) >> skip)[2:].zfill((bit_length + 7) // 8)
+                data["value"] = hex(int.from_bytes(buf.readunit(), "big") >> skip)[2:].zfill((bit_length + 3) // 4)
         case 0x04:
             data["type"] = "OCTET STRING"
 
@@ -491,7 +499,7 @@ def read_der(buf):
             with buf:
                 try:
                     # once again try to detect nested DER
-                    if buf.ru8() & 0x0f == 0x0f:
+                    if buf.ru8() & 0x1f == 0x1f:
                         c = 0x80
                         while c & 0x80:
                             c = buf.ru8()
@@ -779,7 +787,7 @@ def read_pgp_subpacket(buf):
             data["fingerprint"] = buf.rs(buf.unit)
         case 0x1d:
             packet["type"] = "Reason for Revocation"
-            packet["reason"] = unraw(
+            data["reason"] = unraw(
                 buf.ru8(),
                 1,
                 {
@@ -791,7 +799,7 @@ def read_pgp_subpacket(buf):
                 },
                 True,
             )
-            packet["reason-message"] = buf.readunit().decode("utf-8")
+            data["reason-message"] = buf.readunit().decode("utf-8")
         case 0x1e:
             packet["type"] = "Features"
 
@@ -1136,7 +1144,7 @@ def _read_pgp(buf, fake=None):
             else:
                 data["unknown"] = True
         case 0x09:
-            packet["tag"] = "Symetrically Encrypted Data"
+            packet["tag"] = "Symmetrically Encrypted Data"
         case 0x0a:
             packet["tag"] = "Marker"
             data["valid"] = buf.unit == 3 and buf.peek(3) == b"PGP"
@@ -1177,7 +1185,7 @@ def _read_pgp(buf, fake=None):
             packet["tag"] = "User ID"
             data["user-id"] = buf.rs(buf.unit)
         case 0x12:
-            packet["tag"] = "Symetrically Encrypted and Integrity Protected Data"
+            packet["tag"] = "Symmetrically Encrypted and Integrity Protected Data"
             data["version"] = buf.ru8()
 
             match data["version"]:
@@ -1261,16 +1269,17 @@ def read_cbor(buf):
             value = -1 - minor
         case 2:
             if minor is None:
-                value = b""
+                chunks = b""
 
                 while True:
                     if buf.pu8() == 0xff:
                         buf.skip(1)
                         break
 
-                    value += read_cbor(buf)
+                    chunk = read_cbor(buf)
+                    chunks += bytes.fromhex(chunk)
 
-                value = value.hex()
+                value = chunks.hex()
             else:
                 value = buf.rh(minor)
 
@@ -1285,7 +1294,7 @@ def read_cbor(buf):
                     value = data
         case 3:
             if minor is None:
-                value = b""
+                value = ""
 
                 while True:
                     if buf.pu8() == 0xff:
@@ -1293,8 +1302,6 @@ def read_cbor(buf):
                         break
 
                     value += read_cbor(buf)
-
-                value = decode(value)
             else:
                 value = buf.rs(minor)
         case 4:
@@ -1371,7 +1378,7 @@ def _demangle(name, top=None):
             "D": "std::nullptr_t",
         }[name[0]]
 
-        if "P":
+        if "P" in modifiers:
             typ += " *"
 
         if name[0] == "D":
@@ -1469,10 +1476,12 @@ def demangle(name):
 
 def read_bencode(buf, blob_mode=False):
     c = buf.read(1)
+    if not c:
+        return None
 
     if c == b"i":
         n = b""
-        while buf.peek(1) != b"e":
+        while buf.peek(1) not in (b"e", b""):
             n += buf.read(1)
 
         buf.read(1)
@@ -1480,14 +1489,14 @@ def read_bencode(buf, blob_mode=False):
         return int(n)
     elif c == b"l":
         elems = []
-        while buf.peek(1) != b"e":
+        while buf.peek(1) not in (b"e", b""):
             elems.append(read_bencode(buf))
 
         buf.read(1)
         return elems
     elif c == b"d":
         elems = {}
-        while buf.peek(1) != b"e":
+        while buf.peek(1) not in (b"e", b""):
             key = read_bencode(buf)
 
             match key:
@@ -1502,7 +1511,7 @@ def read_bencode(buf, blob_mode=False):
         return elems
     elif c in b"0123456789":
         n = c
-        while buf.peek(1) != b":":
+        while buf.peek(1) not in (b":", b""):
             n += buf.read(1)
 
         buf.read(1)
@@ -1696,7 +1705,7 @@ def _read_marshal(buf, version, refs=None):
             obj = {}
             set_ref(obj)
 
-            if version < 3130:  # Python 2.x
+            if version >= 50000:  # Python 2.x
                 obj["co_argcount"] = buf.ru32l()
                 obj["co_nlocals"] = buf.ru32l()
                 obj["co_stacksize"] = buf.ru32l()
@@ -1997,7 +2006,7 @@ else:
             del history[:-65536]
 
         if independent:
-            history = bytearray()
+            history.clear()
 
         if has_checksum:
             buf.skip(4)

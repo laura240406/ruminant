@@ -261,7 +261,7 @@ class ZlibModule(module.RuminantModule):
         meta["compression-type"] = utils.unraw(
             self.buf.pu16() & 0xff,
             1,
-            {0x01: "none", 0x53: "fast", 0x9c: "default", 0xda: "best"},
+            {0x01: "none", 0x5e: "fast", 0x9c: "default", 0xda: "best"},
             True,
         )
 

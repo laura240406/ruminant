@@ -250,6 +250,7 @@ class PcapNgModule(module.RuminantModule):
                             record["rdata"]["mname"] = dns_read_name(base, length)
                             record["rdata"]["rname"] = dns_read_name(base, length)
                             record["rdata"]["serial"] = self.buf.ru32()
+                            record["rdata"]["refresh"] = self.buf.ru32()
                             record["rdata"]["retry"] = self.buf.ru32()
                             record["rdata"]["expire"] = self.buf.ru32()
                             record["rdata"]["minimum"] = self.buf.ru32()
@@ -307,7 +308,10 @@ class PcapNgModule(module.RuminantModule):
                             self.buf.pasunit(record["rdata-length"])
 
                             record["rdata"] = {}
-                            record["rdata"]["content"] = self.buf.rs(self.buf.ru8())
+                            chunks = []
+                            while self.buf.hasunit():
+                                chunks.append(self.buf.rs(self.buf.ru8()))
+                            record["rdata"]["content"] = chunks[0] if len(chunks) == 1 else chunks
 
                             self.buf.sapunit()
                         case "CAA":
@@ -325,7 +329,7 @@ class PcapNgModule(module.RuminantModule):
                             self.buf.pasunit(record["rdata-length"])
 
                             record["rdata"] = {}
-                            record["rdata"]["flags"] = utils.unpack_flags(self.buf.ru8(), ((0, "issuer-critical"),))
+                            record["rdata"]["flags"] = utils.unpack_flags(self.buf.ru8(), ((7, "issuer-critical"),))
                             record["rdata"]["tag"] = self.buf.rs(self.buf.ru8())
                             record["rdata"]["value"] = self.buf.rs(self.buf.unit)
 
@@ -357,13 +361,14 @@ class PcapNgModule(module.RuminantModule):
                             record["rdata"]["flags"] = utils.unpack_flags(
                                 temp,
                                 (
-                                    (0, "key-signing-key"),
-                                    (7, "zone-key"),
-                                    (15, "secure-entry-point"),
+                                    (0, "secure-entry-point"),
+                                    (8, "zone-key"),
                                 ),
                             )
-                            if "key-signing-key" in record["rdata"]["flags"]["names"]:
-                                record["rdata"]["flags"]["key-signing-key"] = temp & 0b1111111001111110
+                            record["rdata"]["flags"]["key-signing-key"] = (
+                                "secure-entry-point" in record["rdata"]["flags"]["names"]
+                                and "zone-key" in record["rdata"]["flags"]["names"]
+                            )
 
                             record["rdata"]["protocol"] = self.buf.ru8()
                             match record["rdata"]["protocol"]:
@@ -1577,7 +1582,7 @@ class PcapNgModule(module.RuminantModule):
                     record["sources"] = [
                         ".".join([str(self.buf.ru8()) for i in range(0, 4)]) for j in range(0, record["sources-count"])
                     ]
-                    packet["aux-data"] = self.buf.rh(record["aux-data-length"])
+                    record["aux-data"] = self.buf.rh(record["aux-data-length"] * 4)
 
                     packet["group-records"].append(record)
             case _:
@@ -1705,16 +1710,12 @@ class PcapNgModule(module.RuminantModule):
             section["header"]["section-length"] = size
 
             if size == -1:
-                size = self.buf.size() - section["offset"]
-
-            section["header"]["options"] = self.read_options("Section Header")
-
-            section["header"]["trailer-length"] = self.buf.ru32l() if self.little else self.buf.ru32()
-
-            self.buf.sapunit()
+                body_size = self.buf.size() - self.buf.tell()
+            else:
+                body_size = size
 
             # body
-            self.buf.pasunit(size - (self.buf.tell() - section["offset"]))
+            self.buf.pasunit(body_size)
 
             section["blocks"] = []
 
@@ -2015,7 +2016,6 @@ class PcapNgModule(module.RuminantModule):
                                         if module.debug:
                                             raise e
                                         self.buf.restore(backup)
-                                        self.buf.sapunit()
                                         block["error"] = True
 
                                     self.buf.sapunit()

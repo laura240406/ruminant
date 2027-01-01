@@ -130,7 +130,7 @@ def main(*args, **kwargs):
 
 
 def _main(dev=False):
-    global has_tqdm, args, extract_all, shallow
+    global has_tqdm, print_filenames, args, extract_all, shallow
 
     if sys.platform == "linux":
         # register SIGUSR1 handler that dumps the stacktrace to stderr

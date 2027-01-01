@@ -644,10 +644,10 @@ class ElfModule(module.RuminantModule):
                                 sym["info"] = self.buf.ru8()
                                 sym["other"] = self.buf.ru8()
                                 sym["section-index"] = self.buf.ru16l() if self.little else self.buf.ru16()
-                                sym["addr"] = hex(self.buf.ru64l() if self.little else self.buf.ru64())[2:].zfill(8)
+                                sym["addr"] = hex(self.buf.ru64l() if self.little else self.buf.ru64())[2:].zfill(16)
                                 sym["size"] = self.buf.ru64l() if self.little else self.buf.ru64()
                             else:
-                                sym["addr"] = hex(self.buf.ru32l() if self.little else self.buf.ru32())[2:].zfill(16)
+                                sym["addr"] = hex(self.buf.ru32l() if self.little else self.buf.ru32())[2:].zfill(8)
                                 sym["size"] = self.buf.ru32l() if self.little else self.buf.ru32()
                                 sym["info"] = self.buf.ru8()
                                 sym["other"] = self.buf.ru8()
@@ -659,15 +659,15 @@ class ElfModule(module.RuminantModule):
                         while self.buf.available() > 0:
                             sh["parsed"]["entries"].append(self.buf.rzs())
                     elif sh["name"]["string"] == ".fini_array":
-                        sh["parsed"]["init-addresses"] = []
+                        sh["parsed"]["fini-addresses"] = []
 
                         while self.buf.available() > 0:
                             if self.wide:
-                                sh["parsed"]["init-addresses"].append(
+                                sh["parsed"]["fini-addresses"].append(
                                     self.hex(self.buf.ru64l() if self.little else self.buf.ru64())
                                 )
                             else:
-                                sh["parsed"]["init-addresses"].append(
+                                sh["parsed"]["fini-addresses"].append(
                                     self.hex(self.buf.ru32l() if self.little else self.buf.ru32())
                                 )
                     else:
@@ -740,7 +740,7 @@ class PeModule(module.RuminantModule):
                         (2, "PATCHED"),
                         (3, "PRIVATEBUILD"),
                         (4, "INFOINFERRED"),
-                        (8, "SPECIALBUILD"),
+                        (5, "SPECIALBUILD"),
                     ),
                 )
                 rsrc["value"]["file-os"] = utils.unraw(
@@ -885,8 +885,8 @@ class PeModule(module.RuminantModule):
             if i < tbl["name-count"]:
                 try:
                     with self.buf:
-                        self.buf.seek(self.rsrc_offset + offset)
-                        entry["name"] = self.buf.read(self.buf.ru16l()).decode("utf-16le")
+                        self.buf.seek(self.rsrc_offset + (offset & 0x7fffffff))
+                        entry["name"] = self.buf.read(self.buf.ru16l() * 2).decode("utf-16le")
                 except Exception:
                     entry["offset"] = self.hex(offset)
             else:
@@ -1131,7 +1131,7 @@ class PeModule(module.RuminantModule):
                             break
 
                         rva: dict = {}
-                        rva["name"] = [
+                        rva_names = [
                             "Export Table",
                             "Import Table",
                             "Resource Table",
@@ -1148,7 +1148,8 @@ class PeModule(module.RuminantModule):
                             "Delay Import Descriptor",
                             "CLR Runtime Header",
                             "Reserved",
-                        ][i]
+                        ]
+                        rva["name"] = rva_names[i] if i < len(rva_names) else f"Unknown ({i})"
                         rva["base"] = self.buf.ru32l()
                         rva["size"] = self.buf.ru32l()
 
@@ -1249,7 +1250,7 @@ class PeModule(module.RuminantModule):
 
                         rva["parsed"] = {}
                         rva["parsed"]["size"] = self.buf.ru32l()
-                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"] - 2))
+                        self.buf.setunit(min(self.buf.unit_or_max(), rva["size"] - 4))
                         rva["parsed"]["major-runtime-version"] = self.buf.ru16l()
                         rva["parsed"]["minor-runtime-version"] = self.buf.ru16l()
                         rva["parsed"]["metadata"] = {
@@ -1259,6 +1260,10 @@ class PeModule(module.RuminantModule):
                         rva["parsed"]["flags"] = self.buf.ru32l()
                         rva["parsed"]["entry"] = self.hex(self.buf.ru32l())
                         rva["parsed"]["resources"] = {
+                            "base": self.hex(self.buf.ru32l()),
+                            "size": self.hex(self.buf.ru32l()),
+                        }
+                        rva["parsed"]["strong-name-signature"] = {
                             "base": self.hex(self.buf.ru32l()),
                             "size": self.hex(self.buf.ru32l()),
                         }
@@ -1517,9 +1522,10 @@ class PeModule(module.RuminantModule):
                         rva["parsed"]["callbacks"] = self.hex(self.buf.ru64l() if self.plus else self.buf.ru32l())
                         rva["parsed"]["zero-fill"] = self.buf.ru32l()
                         temp = self.buf.ru32l()
+                        align_raw = (temp >> 20) & 0x0f
                         rva["parsed"]["characteristics"] = {
-                            "alignment": 2 ** (temp >> 20),
-                            "rest": temp & (2**20 - 1),
+                            "alignment": 0 if align_raw == 0 else 2 ** (align_raw - 1),
+                            "rest": temp & ~(0x0f << 20),
                         }
                     case "Resource Table":
                         self.seek_vaddr(rva["base"])
@@ -1731,7 +1737,7 @@ class SpirVModule(module.RuminantModule):
                 case "ExecutionMode":
                     inst["arguments"]["entry-point-id"] = self.read()
                     inst["arguments"]["execution-mode"] = utils.unraw(self.read(), 4, constants.SPIRV_EXECUTION_MODES, True)
-                    inst["arguments"]["strings"] = self.read_rest(func=self.read_string)
+                    inst["arguments"]["operands"] = self.read_rest()
                 case "Source":
                     inst["arguments"]["source-language"] = utils.unraw(
                         self.read(),
@@ -1814,12 +1820,12 @@ class SpirVModule(module.RuminantModule):
                     inst["arguments"]["result-id"] = self.read()
                     inst["arguments"]["pointer-id"] = self.read()
                     if self.buf.hasunit():
-                        inst["arguments"]["pointer-id"] = self.read_memory_operands()
+                        inst["arguments"]["memory-operands"] = self.read_memory_operands()
                 case "Store":
                     inst["arguments"]["pointer-id"] = self.read()
                     inst["arguments"]["object-id"] = self.read()
                     if self.buf.hasunit():
-                        inst["arguments"]["pointer-id"] = self.read_memory_operands()
+                        inst["arguments"]["memory-operands"] = self.read_memory_operands()
                 case "Return" | "FunctionEnd":
                     pass
                 case _:

@@ -128,7 +128,7 @@ else:
                 self.round_keys = self._expand_key(key)
 
             def _expand_key(self, key: bytes) -> list[int]:
-                w = [int.from_bytes(key[i : i + 4]) for i in range(0, self.key_size, 4)]
+                w = [int.from_bytes(key[i : i + 4], "big") for i in range(0, self.key_size, 4)]
                 n = self.key_size // 4
 
                 for i in range(n, 4 * (self.rounds + 1)):
@@ -154,7 +154,7 @@ else:
                 return w
 
             def encrypt(self, block):
-                s = [int.from_bytes(block[i : i + 4]) for i in range(0, 16, 4)]
+                s = [int.from_bytes(block[i : i + 4], "big") for i in range(0, 16, 4)]
 
                 for i in range(4):
                     s[i] ^= self.round_keys[i]
@@ -203,7 +203,7 @@ else:
                 return bytes(res)
 
             def decrypt(self, block):
-                s = [int.from_bytes(block[i : i + 4]) for i in range(0, 16, 4)]
+                s = [int.from_bytes(block[i : i + 4], "big") for i in range(0, 16, 4)]
 
                 rk_start = self.rounds * 4
                 for i in range(4):
@@ -279,10 +279,10 @@ class CryptoBuf(object):
         self._page_size: int = 65536
 
     def read(self, size: int = -1) -> bytes:
-        if size == -1:
-            size = self._size - self._file.tell()
-
         pos = self._file.tell()
+        remaining = max(self._size - pos, 0)
+        if size == -1 or size > remaining:
+            size = remaining
 
         data = b""
         for page in range(
@@ -1202,43 +1202,45 @@ class PGPussy:
     def bech32_verify_checksum(data: str) -> bool:
         data = data.lower()
         hrp = "1".join(data.split("1")[:-1])
-        data_list = [
-            {
-                "q": 0,
-                "p": 1,
-                "z": 2,
-                "r": 3,
-                "y": 4,
-                "9": 5,
-                "x": 6,
-                "8": 7,
-                "g": 8,
-                "f": 9,
-                "2": 10,
-                "t": 11,
-                "v": 12,
-                "d": 13,
-                "w": 14,
-                "0": 15,
-                "s": 16,
-                "3": 17,
-                "j": 18,
-                "n": 19,
-                "5": 20,
-                "4": 21,
-                "k": 22,
-                "h": 23,
-                "c": 24,
-                "e": 25,
-                "6": 26,
-                "m": 27,
-                "u": 28,
-                "a": 29,
-                "7": 30,
-                "l": 31,
-            }.get(x, 0)
-            for x in data.split("1")[-1]
-        ]
+        charset = {
+            "q": 0,
+            "p": 1,
+            "z": 2,
+            "r": 3,
+            "y": 4,
+            "9": 5,
+            "x": 6,
+            "8": 7,
+            "g": 8,
+            "f": 9,
+            "2": 10,
+            "t": 11,
+            "v": 12,
+            "d": 13,
+            "w": 14,
+            "0": 15,
+            "s": 16,
+            "3": 17,
+            "j": 18,
+            "n": 19,
+            "5": 20,
+            "4": 21,
+            "k": 22,
+            "h": 23,
+            "c": 24,
+            "e": 25,
+            "6": 26,
+            "m": 27,
+            "u": 28,
+            "a": 29,
+            "7": 30,
+            "l": 31,
+        }
+        data_list = []
+        for x in data.split("1")[-1]:
+            if x not in charset:
+                return False
+            data_list.append(charset[x])
 
         return PGPussy.bech32_polymod(PGPussy.bech32_hrp_expand(hrp) + data_list) == 1
 
@@ -1367,7 +1369,8 @@ class PGPussy:
             return (x * inv_z) % P
 
         return _curve25519(
-            int.from_bytes(base, "little"), int.from_bytes(scalar, "little") & ~7 & ~(128 << 8 * 31) | (64 << 8 * 31)
+            int.from_bytes(base, "little") & ((1 << 255) - 1),
+            int.from_bytes(scalar, "little") & ~7 & ~(128 << 8 * 31) | (64 << 8 * 31),
         ).to_bytes(32, "little")
 
     @staticmethod
@@ -1615,19 +1618,26 @@ class PGPussy:
         f = AES(key).decrypt if decrypt else AES(key).encrypt
 
         output_text = b""
-        input_text = iv + input_text
 
         if decrypt:
+            input_text = iv + input_text
             for i in range(16, len(input_text), 16):
                 output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
         else:
-            for i in range(16, len(input_text), 16):
-                output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+            prev = iv
+            for i in range(0, len(input_text), 16):
+                prev = f(bytes([x ^ y for x, y in zip(prev, input_text[i : i + 16])]))
+                output_text += prev
 
         return output_text
 
     @staticmethod
     def aes_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        if not decrypt:
+            padding = 16 - (len(input_text) % 16)
+            input_text = input_text + bytes([padding]) * padding
+            return PGPussy.aes_cbc(key, iv, input_text, False)
+
         output_text = PGPussy.aes_cbc(key, iv, input_text, decrypt)
 
         padding = output_text[-1]
@@ -1714,19 +1724,26 @@ class PGPussy:
         f = Twofish(key).decrypt if decrypt else Twofish(key).encrypt
 
         output_text = b""
-        input_text = iv + input_text
 
         if decrypt:
+            input_text = iv + input_text
             for i in range(16, len(input_text), 16):
                 output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
         else:
-            for i in range(16, len(input_text), 16):
-                output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+            prev = iv
+            for i in range(0, len(input_text), 16):
+                prev = f(bytes([x ^ y for x, y in zip(prev, input_text[i : i + 16])]))
+                output_text += prev
 
         return output_text
 
     @staticmethod
     def twofish_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        if not decrypt:
+            padding = 16 - (len(input_text) % 16)
+            input_text = input_text + bytes([padding]) * padding
+            return PGPussy.twofish_cbc(key, iv, input_text, False)
+
         output_text = PGPussy.twofish_cbc(key, iv, input_text, decrypt)
 
         padding = output_text[-1]
@@ -1744,19 +1761,26 @@ class PGPussy:
         f = Serpent(key).decrypt if decrypt else Serpent(key).encrypt
 
         output_text = b""
-        input_text = iv + input_text
 
         if decrypt:
+            input_text = iv + input_text
             for i in range(16, len(input_text), 16):
                 output_text += bytes([x ^ y for x, y in zip(input_text[i - 16 : i], f(input_text[i : i + 16]))])
         else:
-            for i in range(16, len(input_text), 16):
-                output_text += f(bytes([x ^ y for x, y in zip(input_text[i - 16 : i], input_text[i : i + 16])]))
+            prev = iv
+            for i in range(0, len(input_text), 16):
+                prev = f(bytes([x ^ y for x, y in zip(prev, input_text[i : i + 16])]))
+                output_text += prev
 
         return output_text
 
     @staticmethod
     def serpent_cbc_pkcs7(key: bytes, iv: bytes, input_text: bytes, decrypt: bool = True) -> bytes:
+        if not decrypt:
+            padding = 16 - (len(input_text) % 16)
+            input_text = input_text + bytes([padding]) * padding
+            return PGPussy.serpent_cbc(key, iv, input_text, False)
+
         output_text = PGPussy.serpent_cbc(key, iv, input_text, decrypt)
 
         padding = output_text[-1]

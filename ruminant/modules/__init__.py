@@ -46,6 +46,7 @@ class EntryModule(module.RuminantModule):
                         if self.walk_mode:
                             raise e
 
+                        self.buf.resetunit()
                         self.buf.skip(self.buf.available())
 
                         stack_list = []

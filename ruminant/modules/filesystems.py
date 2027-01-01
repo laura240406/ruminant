@@ -172,7 +172,7 @@ class MbrGptModule(module.RuminantModule):
 
             partition["flags"] = utils.unpack_flags(self.buf.ru8(), ((7, "bootable"),))
             partition["start-chs"] = self.buf.rh(3)
-            partition["parition-type"] = utils.unraw(
+            partition["partition-type"] = utils.unraw(
                 self.buf.ru8(),
                 1,
                 {

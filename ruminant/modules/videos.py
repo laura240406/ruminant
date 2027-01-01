@@ -307,7 +307,7 @@ class MatroskaModule(module.RuminantModule):
             self.buf.seek(cluster["offset"])
 
             cluster = self.read_tag(True)
-            blocks += self.get(cluster, ["SimpleBlock"]) + self.get(cluster, ["BlockGroup", "SimpleBlock"])
+            blocks += self.get(cluster, ["SimpleBlock"]) + self.get(cluster, ["BlockGroup", "Block"])
 
         for block in blocks:
             self.buf.seek(block["data-offset"])
@@ -346,7 +346,7 @@ class MatroskaModule(module.RuminantModule):
 
                     last_size = None
                     for i in range(0, count - 1):
-                        size = self.buf.read_vint(signed=True)
+                        size = self.read_vint(signed=last_size is not None)
 
                         if last_size is not None:
                             size += last_size
@@ -648,7 +648,7 @@ class MatroskaModule(module.RuminantModule):
                         parsed["channel-count"] = channel_count
                         parsed["pre-skip"] = self.buf.ru16l()
                         parsed["input-sample-rate"] = self.buf.ru32l()
-                        parsed["output-gain"] = self.buf.ri16() / 256
+                        parsed["output-gain"] = self.buf.ri16l() / 256
                         mapping = self.buf.ru8()
                         parsed["channel-mapping"] = mapping
 
@@ -732,7 +732,7 @@ class MatroskaModule(module.RuminantModule):
                             array = {}
                             array["completeness"] = self.buf.rb(1)
                             array["reserved"] = self.buf.rb(2)
-                            array["type"] = utils.unraw(self.buf.rb(5), 1, FFMpreg.H265_NAL_UNIT_TYPES, True)
+                            array["type"] = utils.unraw(self.buf.rb(5), 1, FFMpreg.H266_NAL_UNIT_TYPES, True)
 
                             array["nalu-count"] = self.buf.ru16()
                             array["nalus"] = []
@@ -811,7 +811,7 @@ class MatroskaModule(module.RuminantModule):
                                     header["bitrate-nominal"] = self.buf.ru32l()
                                     header["bitrate-minimum"] = self.buf.ru32l()
                                     temp = self.buf.ru8()
-                                    header["blocksize-small"] = 2 ** (temp & 0x03)
+                                    header["blocksize-small"] = 2 ** (temp & 0x0f)
                                     header["blocksize-large"] = 2 ** (temp >> 4)
                                     header["framing-flag"] = self.buf.ru8()
                                 case 0x03 | 0x81:
@@ -833,8 +833,8 @@ class MatroskaModule(module.RuminantModule):
                                     header["pic-y"] = self.buf.ru8()
                                     header["framerate"] = self.buf.ru32() / self.buf.ru32()
 
-                                    a = self.buf.ru24l()
-                                    b = self.buf.ru24l()
+                                    a = self.buf.ru24()
+                                    b = self.buf.ru24()
                                     header["aspect"] = {
                                         "a": a,
                                         "b": b,
@@ -843,7 +843,7 @@ class MatroskaModule(module.RuminantModule):
 
                                     header["colorspace"] = self.buf.ru8()
                                     header["pixel-fmt-flags"] = self.buf.ru8()
-                                    header["target-bitrate"] = self.buf.ru24l()
+                                    header["target-bitrate"] = self.buf.ru24()
                                     header["quality"] = self.buf.ru8()
                                     if self.buf.hasunit():
                                         header["keyframe-granule-shift"] = self.buf.ru8()
@@ -936,6 +936,8 @@ class MatroskaModule(module.RuminantModule):
                             stream["samples"][index].append(FFMpreg.read_mpeg2_packet(self.buf))
 
                             self.buf.sapunit()
+
+                        self.buf.sapunit()
                 case "A_MPEG/L3":
                     stream["samples"] = {}
 
@@ -1033,6 +1035,8 @@ class MatroskaModule(module.RuminantModule):
                             stream["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf))
 
                             self.buf.sapunit()
+
+                        self.buf.sapunit()
                 # BOOK New MKV handler
                 case _:
                     if stream["id"] in codec_privates:
@@ -1125,7 +1129,7 @@ class OggModule(module.RuminantModule):
             packet["data"]["bitrate-nominal"] = buf.ru32l()
             packet["data"]["bitrate-minimum"] = buf.ru32l()
             temp = buf.ru8()
-            packet["data"]["blocksize-small"] = 2 ** (temp & 0x03)
+            packet["data"]["blocksize-small"] = 2 ** (temp & 0x0f)
             packet["data"]["blocksize-large"] = 2 ** (temp >> 4)
             packet["data"]["framing-flag"] = buf.ru8()
         elif buf.peek(7) == b"\x03vorbis":
@@ -1154,7 +1158,7 @@ class OggModule(module.RuminantModule):
             packet["data"]["channel-count"] = channel_count
             packet["data"]["pre-skip"] = buf.ru16l()
             packet["data"]["input-sample-rate"] = buf.ru32l()
-            packet["data"]["output-gain"] = buf.ri16() / 256
+            packet["data"]["output-gain"] = buf.ri16l() / 256
             mapping = buf.ru8()
             packet["data"]["channel-mapping"] = mapping
 
@@ -1186,8 +1190,8 @@ class OggModule(module.RuminantModule):
             packet["data"]["pic-y"] = buf.ru8()
             packet["data"]["framerate"] = buf.ru32() / buf.ru32()
 
-            a = buf.ru24l()
-            b = buf.ru24l()
+            a = buf.ru24()
+            b = buf.ru24()
             packet["data"]["aspect"] = {
                 "a": a,
                 "b": b,
@@ -1196,7 +1200,7 @@ class OggModule(module.RuminantModule):
 
             packet["data"]["colorspace"] = buf.ru8()
             packet["data"]["pixel-fmt-flags"] = buf.ru8()
-            packet["data"]["target-bitrate"] = buf.ru24l()
+            packet["data"]["target-bitrate"] = buf.ru24()
             packet["data"]["quality"] = buf.ru8()
             if buf.available() > 0:
                 packet["data"]["keyframe-granule-shift"] = buf.ru8()
@@ -1236,7 +1240,7 @@ class MpegTsModule(module.RuminantModule):
         if buf.available() == 188:
             return buf.peek(1) == b"\x47"
         elif buf.available() == 204:
-            return buf.peek(1) == b"\x47" and buf.peek(189)[-1] != b"\x47"
+            return buf.peek(1) == b"\x47" and buf.peek(189)[-1] != 0x47
         else:
             return buf.peek(1) == b"\x47" and (buf.peek(189)[-1] == 0x47 or buf.peek(205)[-1] == 0x47)
 
@@ -1326,7 +1330,7 @@ class MpegTsModule(module.RuminantModule):
                     if buf.unit > 0:
                         desc["data"]["rest"] = buf.rh(buf.unit)
                 case 0x59:
-                    desc["type"] = "Subtiltling Descriptor"
+                    desc["type"] = "Subtitling Descriptor"
                     desc["data"]["language"] = buf.rs(3)
                     desc["data"]["subtitling-type"] = {
                         "type": utils.unraw(
@@ -1570,7 +1574,7 @@ class MpegTsModule(module.RuminantModule):
                 slack[pid] += self.buf.read(left)
 
             if self.buf.available() and (
-                self.buf.peek(peek_width)[-1] != 0x47 and self.buf.available() > 16 and self.buf.peek(17)[-1] == b"\x47"
+                self.buf.peek(peek_width)[-1] != 0x47 and self.buf.available() > 16 and self.buf.peek(17)[-1] == 0x47
             ):
                 self.buf.skip(16)
 
@@ -1595,7 +1599,7 @@ class MpegTsModule(module.RuminantModule):
                             buf.skip(3)
                             chunk["header"] = {}
 
-                            chunk["header"]["steam-id"] = utils.unraw(
+                            chunk["header"]["stream-id"] = utils.unraw(
                                 buf.ru8(),
                                 1,
                                 {
@@ -1786,7 +1790,7 @@ class MpegTsModule(module.RuminantModule):
                         mode = None
                         for desc in self.es[pid][1]["descriptors"]:
                             match desc.get("type"):
-                                case "Subtiltling Descriptor":
+                                case "Subtitling Descriptor":
                                     mode = "sub"
                                 case "AC-3 Descriptor":
                                     mode = "ac-3"
@@ -1797,7 +1801,7 @@ class MpegTsModule(module.RuminantModule):
 
                         if (
                             mode is None
-                            and ess[index]["header"]["steam-id"] == "Private stream 1"
+                            and ess[index]["header"]["stream-id"] == "Private stream 1"
                             and buf.pu24() & 0xf0ffff in (0x10022c, 0x10032c, 0x10ff2c)
                         ):
                             mode = "teletext"
@@ -2560,7 +2564,7 @@ class AsfModule(module.RuminantModule):
                                 "channel-count": channel_count,
                                 "pre-skip": csd_buf.ru16l(),
                                 "input-sample-rate": csd_buf.ru32l(),
-                                "output-gain": csd_buf.ri16() / 256,
+                                "output-gain": csd_buf.ri16l() / 256,
                             }
                             mapping = csd_buf.ru8()
                             parsed["channel-mapping"] = mapping
@@ -2713,7 +2717,7 @@ class SwfModule(module.RuminantModule):
                         shape["type"] = self.buf.rb(1)
 
                         if shape["type"] == 0:
-                            shape["reserved"] = self.buf.rb(0)
+                            shape["reserved"] = self.buf.rb(1)
                             shape["has-line-style"] = self.buf.rb(1)
                             shape["has-fill-style1"] = self.buf.rb(1)
                             shape["has-fill-style0"] = self.buf.rb(1)
@@ -3511,7 +3515,7 @@ class FlashVideoModule(module.RuminantModule):
                                         packet_type, 1, {0x00: "SequenceStart", 0x01: "CodedFrames", 0x02: "EOS"}, True
                                     )
                                     if sample["type"] in ("SequenceStart", "CodedFrames"):
-                                        sample["composition-time"] = self.buf.ru24()
+                                        sample["composition-time"] = self.buf.ri24()
 
                                     match sample["type"]:
                                         case "SequenceStart":
@@ -3526,14 +3530,14 @@ class FlashVideoModule(module.RuminantModule):
                                             sample["reserved2"] = self.buf.rb(3)
                                             sample["sequence-parameter-set-count"] = self.buf.rb(5)
                                             sample["sequence-parameter-sets"] = []
-                                            for i in range(0, sample["sequence-parameter-set-count"]):
+                                            for _ in range(0, sample["sequence-parameter-set-count"]):
                                                 self.buf.pasunit(self.buf.ru16())
                                                 sample["sequence-parameter-sets"].append(FFMpreg.read_h264_nalu(self.buf))
                                                 self.buf.sapunit()
 
                                             sample["picture-parameter-set-count"] = self.buf.ru8()
                                             sample["picture-parameter-sets"] = []
-                                            for i in range(0, sample["picture-parameter-set-count"]):
+                                            for _ in range(0, sample["picture-parameter-set-count"]):
                                                 self.buf.pasunit(self.buf.ru16())
                                                 sample["picture-parameter-sets"].append(FFMpreg.read_h264_nalu(self.buf))
                                                 self.buf.sapunit()
@@ -3549,7 +3553,7 @@ class FlashVideoModule(module.RuminantModule):
                                                 if self.buf.hasunit():
                                                     sample["picture-parameter-set-ext-count"] = self.buf.ru8()
                                                     sample["picture-parameter-set-exts"] = []
-                                                    for i in range(0, sample["picture-parameter-set-ext-count"]):
+                                                    for _ in range(0, sample["picture-parameter-set-ext-count"]):
                                                         self.buf.pasunit(self.buf.ru16())
                                                         sample["picture-parameter-set-exts"].append(
                                                             FFMpreg.read_h264_nalu(self.buf)
@@ -3581,8 +3585,8 @@ class FlashVideoModule(module.RuminantModule):
                                         True,
                                     )
 
-                                    if sample["type"] in ("SequenceStart", "CodedFrames"):
-                                        sample["composition-time"] = self.buf.ru24()
+                                    if sample["type"] == "CodedFrames":
+                                        sample["composition-time"] = self.buf.ri24()
 
                                     match sample["type"]:
                                         case "SequenceStart":
@@ -3612,7 +3616,7 @@ class FlashVideoModule(module.RuminantModule):
                                             sample["array-count"] = self.buf.ru8()
 
                                             sample["arrays"] = []
-                                            for i in range(0, sample["array-count"]):
+                                            for _ in range(0, sample["array-count"]):
                                                 array = {}
                                                 array["array-completeness"] = self.buf.rb(1)
                                                 array["reserved"] = self.buf.rb(1)

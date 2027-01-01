@@ -661,8 +661,8 @@ class AcpiModule(module.RuminantModule):
                 meta["data"]["reserved"] = self.buf.rb(5)
                 meta["data"]["orientation-degrees"] = ["0", "90", "180", "270"][self.buf.rb(2)]
                 meta["data"]["displayed"] = bool(self.buf.rb(1))
-                meta["data"]["image-type"] = (utils.unraw(self.buf.ru8(), 1, {0x00: "Bitmap"}, True),)
-                meta["data"]["address"] = ("0x" + hex(self.buf.ru64l())[2:].zfill(16),)
+                meta["data"]["image-type"] = utils.unraw(self.buf.ru8(), 1, {0x00: "Bitmap"}, True)
+                meta["data"]["address"] = "0x" + hex(self.buf.ru64l())[2:].zfill(16)
                 meta["data"]["x-offset"] = self.buf.ru32l()
                 meta["data"]["y-offset"] = self.buf.ru32l()
             case "ECDT":

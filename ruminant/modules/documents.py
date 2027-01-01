@@ -132,7 +132,7 @@ class PdfModule(module.RuminantModule):
 
                         with buf:
                             buf.seek(offset)
-                            self.parse_object(self.buf)
+                            self.parse_object(buf)
 
                         self.queue.pop(0)
                         stuck = False
@@ -181,7 +181,7 @@ class PdfModule(module.RuminantModule):
                 line = line.decode("latin-1")
 
                 while buf.peek(1) in (b" ", b"\r", b"\n"):
-                    self.buf.skip(1)
+                    buf.skip(1)
 
                 obj_id, obj_generation, _ = line.split(" ")[:3]
                 int(obj_id)
@@ -248,7 +248,7 @@ class PdfModule(module.RuminantModule):
                                 case "/ASCIIHexDecode":
                                     buf = Buf(bytes.fromhex(buf.read().rstrip(b"\n").split(b">")[0].decode("latin-1")))
                                 case "/ASCII85Decode":
-                                    buf = Buf(base64.a85decode(buf.read().rstrip(b"\n").split(b">")[0].decode("latin-1")))
+                                    buf = Buf(base64.a85decode(buf.read(), adobe=True))
                                 case "/DCTDecode" | "/CCITTFaxDecode" | "/JPXDecode" | "/JBIG2Decode" | "/Crypt":
                                     pass
                                 case _:
@@ -291,7 +291,13 @@ class PdfModule(module.RuminantModule):
                                         raise ValueError(f"Unknown predictor: {params['Predictor']}")
 
                         if packed is not None:
-                            buf.seek(self.resolve(obj["value"].get("First", 0)) + packed[0])
+                            first = self.resolve(obj["value"].get("First", 0))
+                            with buf:
+                                tokens = list(self.tokenize(buf.read(first).decode("latin-1")))
+                            offsets = {}
+                            for i in range(0, len(tokens) - 1, 2):
+                                offsets[int(tokens[i])] = int(tokens[i + 1])
+                            buf.seek(first + offsets[packed[1]])
                             return self.parse_object(buf, obj_id=packed[1])
 
                         obj_type = self.resolve(obj["value"].get("Type"))
@@ -519,14 +525,18 @@ class PdfModule(module.RuminantModule):
             token = ""
             while len(_token):
                 if _token[0] == "\\":
-                    n = ""
                     _token = _token[1:]
-                    while len(_token) and _token[0] in "0123456789":
-                        n += _token[0]
+                    if not _token:
+                        break
+                    if _token[0] in "01234567":
+                        n = ""
+                        while len(_token) and len(n) < 3 and _token[0] in "01234567":
+                            n += _token[0]
+                            _token = _token[1:]
+                        token += chr(int(n, 8))
+                    elif _token[0] in "nrtbf":
+                        token += {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}[_token[0]]
                         _token = _token[1:]
-
-                    if len(n) > 0:
-                        token += chr(int(n, 10))
                     else:
                         token += _token[0]
                         _token = _token[1:]
@@ -549,15 +559,6 @@ class PdfModule(module.RuminantModule):
                     token = token.encode("latin-1").decode("utf-16")
             elif len(token) >= 2 and token[0] == "\xff" and token[1] == "\xfe" and len(token) % 2 == 0:
                 token = token.encode("latin-1").decode("utf-16le")
-            elif len(token) >= 2 and ord(token[0]) == 376 and ord(token[1]) == 377 and len(token) % 2 == 0:
-                # I don't know either
-                # pdfTeX is weird
-                # also death to UTF-16
-                s = b""
-                for i in range(2, len(token), 2):
-                    s += (ord(token[i]) * 256 + ord(token[i + 1])).to_bytes(2, "big")
-
-                token = s.decode("utf-16be")
 
             return token.replace("\\(", "(").replace("\\)", ")")
         elif token.startswith("<"):

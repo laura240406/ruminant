@@ -159,11 +159,11 @@ class VbmetaModule(module.RuminantModule):
                 case 0x04:
                     tag["type"] = "CHAIN_PARTITION"
                     tag["payload"]["rollback-index-location"] = self.buf.ru32()
-                    tag["payload"]["parition-name-length"] = self.buf.ru32()
+                    tag["payload"]["partition-name-length"] = self.buf.ru32()
                     tag["payload"]["public-key-length"] = self.buf.ru32()
                     tag["payload"]["flags"] = utils.unpack_flags(self.buf.ru32(), [])
                     tag["payload"]["reserved"] = chew(self.buf.read(60), blob_mode=True)
-                    tag["payload"]["partition-name"] = self.buf.rs(tag["payload"]["parition-name-length"])
+                    tag["payload"]["partition-name"] = self.buf.rs(tag["payload"]["partition-name-length"])
                     tag["payload"]["public-key"] = self.read_pubkey(meta["header"]["algorithm-type"]["name"])
                 case _:
                     tag["type"] = f"UNKNOWN (0x{hex(typ)[2:].zfill(16)})"

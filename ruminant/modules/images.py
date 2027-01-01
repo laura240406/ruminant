@@ -260,10 +260,10 @@ class IRBModule(module.RuminantModule):
                 return self.buf.ru32(), True
             case "VlLs":
                 count = self.buf.ru32()
-                typ = self.buf.rs(4)
 
                 lis = []
                 for i in range(0, count):
+                    typ = self.buf.rs(4)
                     value, success = self.read_item(typ)
 
                     if not success:
@@ -736,14 +736,14 @@ class ICCProfileModule(module.RuminantModule):
                             tag["data"]["formula"][f"X >= {-b / a}"] = f"Y = ({a} * X + {b}) ^ {g}"
                             tag["data"]["formula"][f"X < {-b / a}"] = "Y = 0"
                         case 2:
-                            tag["data"]["formula"][f"X >= {d}"] = f"Y = ({a} * X + {b}) ^ {g} + {c}"
+                            tag["data"]["formula"][f"X >= {-b / a}"] = f"Y = ({a} * X + {b}) ^ {g} + {c}"
                             tag["data"]["formula"][f"X < {-b / a}"] = f"Y = {c}"
                         case 3:
                             tag["data"]["formula"][f"X >= {d}"] = f"Y = ({a} * X + {b}) ^ {g}"
-                            tag["data"]["formula"][f"X < {-b / a}"] = f"Y = {c} * X"
+                            tag["data"]["formula"][f"X < {d}"] = f"Y = {c} * X"
                         case 4:
                             tag["data"]["formula"][f"X >= {d}"] = f"Y = ({a} * X + {b}) ^ {g} + {c}"
-                            tag["data"]["formula"][f"X < {-b / a}"] = f"Y = {c} * X + {f}"
+                            tag["data"]["formula"][f"X < {d}"] = f"Y = {e} * X + {f}"
                         case _:
                             tag["data"]["formula"]["X >= ?"] = "Y = ?"
                             tag["data"]["formula"]["X < ?"] = "Y = ?"
@@ -1033,15 +1033,7 @@ class JPEGModule(module.RuminantModule):
             elif typ == 0xe1 and (self.buf.peek(4) == b"http" or len(slack) > 0):
                 conforming = False
 
-                if len(slack) == 0:
-                    self.buf.rzs()
-                    chunk["data"]["xmp"] = utils.read_xml(self.buf)
-                    while self.buf.available() > 0 and self.buf.peek(1) != b">":
-                        self.buf.skip(1)
-
-                    if self.buf.peek(1) == b">":
-                        self.buf.skip(1)
-                elif self.buf.peek(34) == b"http://ns.adobe.com/xmp/extension/":
+                if self.buf.peek(34) == b"http://ns.adobe.com/xmp/extension/":
                     self.buf.skip(35)
                     chunk["data"]["extended-xmp"] = [{}]
                     chunk["data"]["extended-xmp"][0]["conforming"] = True
@@ -1050,6 +1042,14 @@ class JPEGModule(module.RuminantModule):
                     chunk["data"]["extended-xmp"][0]["offset"] = self.buf.ru32()
                     chunk["data"]["extended-xmp"][0]["data"] = utils.xml_to_dict(self.buf.rs(self.buf.unit))
                     conforming = True
+                elif len(slack) == 0:
+                    self.buf.rzs()
+                    chunk["data"]["xmp"] = utils.read_xml(self.buf)
+                    while self.buf.available() > 0 and self.buf.peek(1) != b">":
+                        self.buf.skip(1)
+
+                    if self.buf.peek(1) == b">":
+                        self.buf.skip(1)
 
                 if not conforming:
                     slack += self.buf.read(self.buf.unit)
@@ -1067,9 +1067,6 @@ class JPEGModule(module.RuminantModule):
                         exmp["uuid"] = buf.rs(32)
                         exmp["length"] = buf.ru32()
                         exmp["offset"] = buf.ru32()
-
-                        with open("e.xml", "wb") as f:
-                            f.write(buf.peek(exmp["length"] + 40))
 
                         exmp["data"] = utils.xml_to_dict(buf.read(exmp["length"] + 40), True)
                         chunk["data"]["extended-xmp"].append(exmp)
@@ -1295,13 +1292,15 @@ class PNGModule(module.RuminantModule):
                 "length": length,
                 "flags": {
                     "critical": chunk_type[0] & 32 == 0,
-                    "private": chunk_type[1] & 32 == 1,
+                    "private": chunk_type[1] & 32 != 0,
                     "conforming": chunk_type[2] & 32 == 0,
-                    "safe-to-copy": chunk_type[3] & 32 == 1,
+                    "safe-to-copy": chunk_type[3] & 32 != 0,
                 },
             }
 
-            data = self.buf.peek(length + 4)
+            with self.buf:
+                self.buf.resetunit()
+                data = self.buf.peek(length + 4)
             data, crc = data[:-4], data[-4:]
             target_crc = zlib.crc32(chunk_type + data)
 
@@ -1366,7 +1365,7 @@ class PNGModule(module.RuminantModule):
                 case "tEXt" | "zTXt" | "iTXt":
                     chunk["data"]["keyword"] = self.buf.rzs()
 
-                    chunk["data"]["text"] = ""
+                    chunk["data"]["text"] = b""
                     match chunk_type.decode("latin-1"):
                         case "tEXt":
                             chunk["data"]["text"] = self.buf.readunit()
@@ -1473,7 +1472,7 @@ class PNGModule(module.RuminantModule):
                 case "orNT":
                     orientation = self.buf.ru8()
                     chunk["data"]["orientation"] = {
-                        "raw": "orientation",
+                        "raw": orientation,
                         "name": {
                             1: "Top Left",
                             2: "Top Right",
@@ -1546,8 +1545,8 @@ class PNGModule(module.RuminantModule):
             meta["chunks"].append(chunk)
 
             self.buf.skipunit()
-            self.buf.skip(4)
             self.buf.popunit()
+            self.buf.skip(4)
 
         return meta
 
@@ -2199,9 +2198,9 @@ class TIFFModule(module.RuminantModule):
                                     flags = (itemp >> 27) & 0x1f
                                     tag["parsed"]["flags"] = {
                                         "raw": flags,
-                                        "representative": bool(flags & 0x02),
-                                        "dependent-child": bool(flags & 0x04),
-                                        "dependend-parent": bool(flags & 0x08),
+                                        "representative": bool(flags & 0x04),
+                                        "dependent-child": bool(flags & 0x08),
+                                        "dependent-parent": bool(flags & 0x10),
                                     }
                                     tag["parsed"]["format"] = utils.unraw((itemp >> 24) & 0x07, 1, {0: "JPEG"})
                                     tag["parsed"]["type"] = utils.unraw(
@@ -2298,10 +2297,10 @@ class GifModule(module.RuminantModule):
                 case 0x2c:
                     block["type"] = "image-descriptor"
                     block["data"] = {}
-                    block["data"]["left"] = self.buf.ru16()
-                    block["data"]["top"] = self.buf.ru16()
-                    block["data"]["width"] = self.buf.ru16()
-                    block["data"]["height"] = self.buf.ru16()
+                    block["data"]["left"] = self.buf.ru16l()
+                    block["data"]["top"] = self.buf.ru16l()
+                    block["data"]["width"] = self.buf.ru16l()
+                    block["data"]["height"] = self.buf.ru16l()
 
                     lct = self.buf.ru8()
                     block["data"]["lct-present"] = bool(lct & 0x80)
@@ -2329,7 +2328,7 @@ class GifModule(module.RuminantModule):
                                 "disposal-method": buf.rb(3),
                                 "user-input-flag": buf.rb(1),
                                 "transparent-color-flag": buf.rb(1),
-                                "delay-time": buf.ru16(),
+                                "delay-time": buf.ru16l(),
                                 "transparent-color-index": buf.ru8(),
                             }
                         case 0xfe:
@@ -2344,7 +2343,7 @@ class GifModule(module.RuminantModule):
                                     data = buf.read(buf.available())
                                     block["data"] = {
                                         "id": data[0],
-                                        "loop": int.from_bytes(data[1:], "big"),
+                                        "loop": int.from_bytes(data[1:], "little"),
                                     }
                                 case "XMP DataXMP":
                                     block["data"] = utils.xml_to_dict(buf.rs(buf.available()))
@@ -2438,8 +2437,8 @@ class PsdModule(IRBModule):
         self.old = meta["header"]["version"] == 1
         meta["header"]["reserved"] = self.buf.rh(6)
         meta["header"]["channels"] = self.buf.ru16()
-        meta["header"]["width"] = self.buf.ru32()
         meta["header"]["height"] = self.buf.ru32()
+        meta["header"]["width"] = self.buf.ru32()
         meta["header"]["depth"] = self.buf.ru16()
         meta["header"]["color-mode"] = utils.unraw(
             self.buf.ru16(),
@@ -2721,7 +2720,7 @@ class DicomModule(module.RuminantModule):
 
         if ver == (0xfffe, 0xe000):
             vr = "list"
-            length = self.buf.ru32()
+            length = self.buf.ru32l() if self.little else self.buf.ru32()
         else:
             if self.explicit:
                 vr = self.buf.read(2).decode("latin-1")
@@ -2843,7 +2842,7 @@ class DicomModule(module.RuminantModule):
             case "FL":
                 tag["value"] = self.buf.rf32l() if self.little else self.buf.rf32()
             case "SL":
-                tag["value"] = self.buf.ri64l() if self.little else self.buf.ri64()
+                tag["value"] = self.buf.ri32l() if self.little else self.buf.ri32()
             case "US":
                 tag["value"] = self.buf.ru16l() if self.little else self.buf.ru16()
             case "SS":
@@ -2853,7 +2852,8 @@ class DicomModule(module.RuminantModule):
 
         match ver:
             case (0x0002, 0x0010):
-                match tag["value"]["raw"]:
+                ts_uid = tag["value"]["raw"] if isinstance(tag["value"], dict) else tag["value"]
+                match ts_uid:
                     case "1.2.840.10008.1.2":
                         self.explicit = False
                         self.little = True
@@ -3057,7 +3057,7 @@ class IcoModule(module.RuminantModule):
         meta["type"] = "ico"
 
         self.buf.skip(2)
-        meta["type"] = utils.unraw(self.buf.ru16l(), 2, {0x01: "ICO", 0x02: "CUR"}, True)
+        meta["format"] = utils.unraw(self.buf.ru16l(), 2, {0x01: "ICO", 0x02: "CUR"}, True)
 
         meta["count"] = self.buf.ru16l()
         meta["entries"] = []
@@ -3407,7 +3407,7 @@ class XcfModule(module.RuminantModule):
             layer["type"] = utils.unraw(self.buf.ru32(), 4, constants.GIMP_IMAGE_TYPES, True)
             layer["name"] = self.buf.rs(self.buf.ru32())
             layer["properties"] = self.read_properties()
-            layer["hierachy-pointer"] = self.rp()
+            layer["hierarchy-pointer"] = self.rp()
             layer["mask-pointer"] = self.rp()
 
         return meta
@@ -3602,7 +3602,7 @@ class Jpeg2000Module(module.RuminantModule):
 
                     if "precinct-sizes-present" in chunk["scod"]["names"]:
                         chunk["precinct-sizes"] = [
-                            (2 ** self.buf.rb(4), 2 ** self.buf.rb(4)) for i in range(0, chunk["dwt-level-count"])
+                            (2 ** self.buf.rb(4), 2 ** self.buf.rb(4)) for i in range(0, chunk["dwt-level-count"] + 1)
                         ]
 
                     self.buf.sapunit()

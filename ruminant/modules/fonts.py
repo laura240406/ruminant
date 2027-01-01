@@ -67,7 +67,7 @@ class TrueTypeModule(module.RuminantModule):
                         sig["data"] = utils.read_der(self.buf)
                     case _:
                         sig["unknown"] = True
-                        with self.subunit():
+                        with self.buf.subunit():
                             sig["data"] = chew(self.buf)
 
                 self.buf.skipunit()

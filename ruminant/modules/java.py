@@ -345,7 +345,7 @@ class JavaClassModule(module.RuminantModule):
                 val["data"]["offset"] = self.buf.ru16()
                 val["data"]["type-argument-index"] = self.buf.ru8()
             case _:
-                raise ValueError(f"Unkown tag type '{tag.decode('latin-1')}'")
+                raise ValueError(f"Unknown tag type '{tag.decode('latin-1')}'")
 
         val["type-path"] = [[self.buf.ru8(), self.buf.ru8()] for i in range(0, self.buf.ru8())]
         self.read_annotation(val)
@@ -722,7 +722,7 @@ class JavaClassModule(module.RuminantModule):
                     val = []
                     for i in range(0, self.buf.ru16()):
                         val.append(self.resolve(self.buf.ru16()))
-                case "SourceFile" | "Signature":
+                case "Signature":
                     val = self.resolve(self.buf.ru16())
                 case _:
                     val = {"payload": self.buf.rh(self.buf.unit), "unknown": True}

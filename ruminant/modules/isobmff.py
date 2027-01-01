@@ -73,7 +73,7 @@ class IsoModule(module.RuminantModule):
         typ = self.buf.rs(4, "latin-1")
 
         if length == 1:
-            length = self.buf.ru64() - 8
+            length = self.buf.ru64()
 
         atom = {"type": typ, "offset": offset, "length": length, "data": {}}
 
@@ -519,11 +519,11 @@ class IsoModule(module.RuminantModule):
             atom["data"]["profile-compatibility-flags"] = self.buf.ru32()
             atom["data"]["constraint-indicator-flags"] = self.buf.ru48()
             atom["data"]["level-idc"] = self.buf.ru8()
-            atom["data"]["min-spatial-segmentation-idc"] = self.buf.ru16()
-            atom["data"]["parallelism-type"] = self.buf.ru8()
-            atom["data"]["chroma-format"] = self.buf.ru8()
-            atom["data"]["bit-depth-luma-minus-eight"] = self.buf.ru8()
-            atom["data"]["bit-depth-chroma-minus-eight"] = self.buf.ru8()
+            atom["data"]["min-spatial-segmentation-idc"] = self.buf.ru16() & 0x0fff
+            atom["data"]["parallelism-type"] = self.buf.ru8() & 0x03
+            atom["data"]["chroma-format"] = self.buf.ru8() & 0x03
+            atom["data"]["bit-depth-luma-minus-eight"] = self.buf.ru8() & 0x07
+            atom["data"]["bit-depth-chroma-minus-eight"] = self.buf.ru8() & 0x07
             atom["data"]["avg-frame-rate"] = self.buf.rfp16()
 
             atom["data"]["constant-frame-rate"] = self.buf.rb(2)
@@ -594,7 +594,7 @@ class IsoModule(module.RuminantModule):
             atom["data"]["version"] = self.buf.ru8()
             atom["data"]["flags"] = utils.unpack_flags(self.buf.ru24(), ((0, "has-uri"),))
             atom["data"]["type"] = self.buf.rs(4)
-            atom["data"]["version"] = f"{self.buf.ru16()}.{self.buf.ru16()}"
+            atom["data"]["scheme-version"] = f"{self.buf.ru16()}.{self.buf.ru16()}"
             if "has-uri" in atom["data"]["flags"]["names"]:
                 atom["data"]["uri"] = self.buf.readunit().decode("utf-8")
         elif typ == "tenc":
@@ -603,8 +603,8 @@ class IsoModule(module.RuminantModule):
             atom["data"]["reserved"] = self.buf.rh(1 if version != 0 else 2)
 
             if version >= 1:
-                atom["data"]["encrypted-blocks-per-pattern"] = self.buf.ru32()
-                atom["data"]["clear-blocks-per-pattern"] = self.buf.ru32()
+                atom["data"]["encrypted-blocks-per-pattern"] = self.buf.rb(4)
+                atom["data"]["clear-blocks-per-pattern"] = self.buf.rb(4)
 
             atom["data"]["is-encrypted"] = self.buf.ru8()
             atom["data"]["iv-size"] = self.buf.ru8()
@@ -1129,6 +1129,7 @@ class IsoModule(module.RuminantModule):
 
             if atom["data"]["defined-layout"] == 0:
                 atom["data"]["speaker-count"] = self.buf.ru8()
+                atom["data"]["speakers"] = []
                 for i in range(0, atom["data"]["speaker-count"]):
                     speaker = {}
                     speaker["position"] = self.buf.ru8()
@@ -1168,7 +1169,7 @@ class IsoModule(module.RuminantModule):
                 desc = {}
                 desc["label"] = self.buf.ru32()
                 desc["flags"] = self.buf.ru32()
-                desc["coordinates"] = [self.buf.ru32l() for j in range(0, 3)]
+                desc["coordinates"] = [self.buf.rf32() for j in range(0, 3)]
 
                 atom["data"]["channel-descriptors"].append(desc)
         elif typ == "saut":
@@ -1281,7 +1282,7 @@ class IsoModule(module.RuminantModule):
                 if num_constraint_bytes > 0:
                     atom["data"]["general-constraint-info"] = self.buf.rb((num_constraint_bytes - 1) * 8)
                     atom["data"]["general-constraint-info-tail"] = self.buf.rb(6)
-                    self.buf.align()
+                self.buf.align()
 
                 if atom["data"]["sublayers-count"] > 1:
                     flags_byte = self.buf.ru8()
@@ -1341,7 +1342,7 @@ class IsoModule(module.RuminantModule):
             atom["data"]["rpu-present-flag"] = self.buf.rb(1)
             atom["data"]["el-present-flag"] = self.buf.rb(1)
             atom["data"]["bl-present-flag"] = self.buf.rb(1)
-            atom["data"]["bl-signal-compatability-id"] = utils.unraw(
+            atom["data"]["bl-signal-compatibility-id"] = utils.unraw(
                 self.buf.rb(4), 1, {0x00: "None", 0x01: "HDR10", 0x02: "SDR / Rec.709", 0x03: "HLG"}, True
             )
             atom["data"]["reserved1"] = self.buf.rb(4)
@@ -1355,10 +1356,12 @@ class IsoModule(module.RuminantModule):
                 sub = {}
                 sub["fscod"] = utils.unraw(self.buf.rb(2), 1, {0x00: "48 kHz", 0x01: "44.1 kHz", 0x02: "32 kHz"}, True)
                 sub["bsid"] = self.buf.rb(5)
+                sub["reserved0"] = self.buf.rb(1)
                 sub["asvc"] = self.buf.rb(1)
                 sub["bsmod"] = self.buf.rb(3)
                 sub["acmod"] = self.buf.rb(3)
                 sub["lfeon"] = self.buf.rb(1)
+                sub["reserved1"] = self.buf.rb(3)
                 sub["num-dep-sub"] = self.buf.rb(4)
 
                 if sub["num-dep-sub"] > 0:
@@ -1477,7 +1480,7 @@ class IsoModule(module.RuminantModule):
         elif typ == "mdat":
             with self.buf.subunit():
                 atom["data"]["blob"] = chew(self.buf, blob_mode=True)
-        elif typ[0] == "\x00" or typ in ("mdat", "wide", "bnum", "lpcm", "beam"):
+        elif typ[0] == "\x00" or typ in ("wide", "bnum", "lpcm", "beam"):
             pass
         else:
             atom["unknown"] = True
@@ -1722,7 +1725,7 @@ class IsoModule(module.RuminantModule):
                 for nal in (
                     avcC["data"]["sequence-parameter-sets"]
                     + avcC["data"]["picture-parameter-sets"]
-                    + avcC["data"].get("sequence-parameter-ext-sets", [])
+                    + avcC["data"].get("picture-parameter-set-exts", [])
                 ):
                     self.buf.seek(nal["offset"])
                     FFMpreg.read_h264_nalu(self.buf, slim=True, state=state)
@@ -1881,7 +1884,7 @@ class IsoModule(module.RuminantModule):
                 codec_info = {}
                 for desc in esds["data"]["descriptor"]["value"]["children"]:
                     if desc["tag"] == "DecoderConfigDescriptor":
-                        match desc["value"]["object-type-indictation"]:
+                        match desc["value"]["object-type-indication"]:
                             case "Audio ISO/IEC 11172-3":
                                 mode = "mp2/3"
                             case "Visual ISO/IEC 13818-2 Main Profile":
@@ -1891,7 +1894,7 @@ class IsoModule(module.RuminantModule):
                             case "Visual ISO/IEC 14496-2 e":
                                 mode = "mpeg4p2"
                             case _:
-                                if desc["value"]["object-type-indictation"].startswith("DTS"):
+                                if desc["value"]["object-type-indication"].startswith("DTS"):
                                     mode = "dts"
 
                         for child in desc["value"]["children"]:
@@ -2064,7 +2067,7 @@ class IsoModule(module.RuminantModule):
                 while self.buf.unit > 0:
                     tlv["value"]["children"].append(self.read_esds())
             case "DecoderConfigDescriptor":
-                tlv["value"]["object-type-indictation"] = utils.unraw(
+                tlv["value"]["object-type-indication"] = utils.unraw(
                     self.buf.ru8(),
                     1,
                     {
@@ -2161,7 +2164,7 @@ class IsoModule(module.RuminantModule):
 
                     if not tlv["value"]["use-timestamps-flag"]:
                         tlv["value"]["start-decoding-timestamp"] = self.buf.rb(tlv["value"]["timestamp-length"])
-                        tlv["value"]["start-comosition-timestamp"] = self.buf.rb(tlv["value"]["timestamp-length"])
+                        tlv["value"]["start-composition-timestamp"] = self.buf.rb(tlv["value"]["timestamp-length"])
             case _:
                 tlv["unknown"] = True
                 tlv["value"]["payload"] = self.buf.rh(self.buf.unit)

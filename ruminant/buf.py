@@ -100,8 +100,8 @@ class Buf(object):
 
         if self.unit is not None:
             unit = self.unit - length
-            self.unit = max(unit, 0)
             assert unit >= 0, f"unit overread by {-unit} byte{'s' if unit != -1 else ''}"
+            self.unit = unit
         self.seek(length, 1)
 
     def _checkunit(self):
@@ -261,7 +261,7 @@ class Buf(object):
         """Search for and seek to a specific pattern or throw a ValueError if not found."""
         buf = b""
         while True:
-            chunk = self.read(min(buf_length, self.unit if self.unit else self.available()))
+            chunk = self.read(min(buf_length, self.unit if self.unit is not None else self.available()))
             buf += chunk
 
             if not self.hasunit() or len(chunk) == 0:
@@ -664,11 +664,11 @@ class Buf(object):
         return v
 
     def puleb(self):
-        with self.buf:
+        with self:
             return self.ruleb()
 
     def pubeb(self):
-        with self.buf:
+        with self:
             return self.rubeb()
 
     def rb(self, count):
