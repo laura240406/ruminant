@@ -96,6 +96,7 @@ class IsoModule(module.RuminantModule):
             "mvex",
             "moof",
             "traf",
+            "mfra",
             "gsst",
             "gstd",
             "sinf",
@@ -421,10 +422,33 @@ class IsoModule(module.RuminantModule):
         elif typ == "sidx":
             version = self.read_version(atom)
             atom["data"]["reference-id"] = self.buf.ru32()
+            atom["data"]["timescale"] = self.buf.ru32()
             atom["data"]["earliest-presentation-time"] = int.from_bytes(self.buf.read(4 if version == 0 else 8), "big")
             atom["data"]["first-offset"] = int.from_bytes(self.buf.read(4 if version == 0 else 8), "big")
             atom["data"]["reserved"] = self.buf.rh(2)
             atom["data"]["reference-count"] = self.buf.ru16()
+
+            atom["data"]["references"] = []
+            for i in range(0, atom["data"]["reference-count"]):
+                ref = {}
+                ref["reference-type"] = self.buf.rb(1)
+                ref["referenced-size"] = self.buf.rb(31)
+                ref["subsegment-duration"] = self.buf.ru32()
+                ref["starts-with-sap"] = bool(self.buf.rb(1))
+                ref["sap-type"] = self.buf.rb(3)
+                ref["sap-delta-time"] = self.buf.rb(28)
+                atom["data"]["references"].append(ref)
+        elif typ == "tfra":
+            self.read_version(atom)
+            atom["data"]["track-id"] = self.buf.ru32()
+            atom["data"]["reserved"] = self.buf.rb(26)
+            atom["data"]["length-size-of-traf-num"] = self.buf.rb(2)
+            atom["data"]["length-size-of-trun-num"] = self.buf.rb(2)
+            atom["data"]["length-size-of-sample-num"] = self.buf.rb(2)
+            atom["data"]["entry-count"] = self.buf.ru32()
+        elif typ == "mfro":
+            self.read_version(atom)
+            atom["data"]["size"] = self.buf.ru32()
         elif typ == "mfhd":
             self.read_version(atom)
             atom["data"]["sequence-number"] = self.buf.ru32()
@@ -471,6 +495,11 @@ class IsoModule(module.RuminantModule):
                 ),
             )
             atom["data"]["sample-count"] = self.buf.ru32()
+
+            if "data-offset-present" in atom["data"]["flags"]["names"]:
+                atom["data"]["data-offset"] = self.buf.ri32()
+            if "first-sample-flags-present" in atom["data"]["flags"]["names"]:
+                atom["data"]["first-sample-flags"] = self.buf.ru32()
         elif typ == "desc":
             atom["data"]["descriptor"] = self.buf.readunit().hex()
         elif typ == "loci":
@@ -1472,11 +1501,18 @@ class IsoModule(module.RuminantModule):
         return result
 
     def parse_mdat(self, atoms):
-        if self.get_all(atoms, "ftyp")[0]["data"]["major-brand"] in ("avif", "heic", "mif1", "vvic"):
+        ftyps = self.get_all(atoms, "ftyp")
+        if ftyps and ftyps[0]["data"]["major-brand"] in ("avif", "heic", "mif1", "vvic"):
             return self.process_heif_mdat(atoms)
 
-        moov = self.get_all(atoms, "moov")[0]["data"]["atoms"]
+        moovs = self.get_all(atoms, "moov")
+        if not moovs:
+            return []
+
+        moov = moovs[0]["data"]["atoms"]
         traks = self.get_all(moov, "trak")
+
+        frag_samples = self.collect_fragment_samples(atoms, moov)
 
         streams = []
         for trak in traks:
@@ -1543,12 +1579,103 @@ class IsoModule(module.RuminantModule):
 
             self.buf.popunit()
 
+            if not sample_to_offset:
+                tkhd = self.get_all(trak["data"]["atoms"], "tkhd")
+                if tkhd:
+                    track_id = tkhd[0]["data"]["track-id"]
+                    if track_id in frag_samples:
+                        sample_to_offset, sample_sizes = frag_samples[track_id]
+
             stream["sample-count"] = len(sample_to_offset)
-            stream["data"] = self.process_stream(stsd["data"]["atoms"][0], sample_to_offset, sample_sizes, atoms)
+            if sample_to_offset:
+                stream["data"] = self.process_stream(stsd["data"]["atoms"][0], sample_to_offset, sample_sizes, atoms)
 
             streams.append(stream)
 
         return streams
+
+    def collect_fragment_samples(self, atoms, moov):
+        trex_defaults = {}
+        for mvex in self.get_all(moov, "mvex"):
+            for trex in self.get_all(mvex["data"]["atoms"], "trex"):
+                trex_defaults[trex["data"]["track-id"]] = trex["data"]
+
+        frag_samples = {}
+        for moof in self.get_all(atoms, "moof"):
+            moof_offset = moof["offset"]
+            implicit_offset = moof_offset
+
+            for traf in self.get_all(moof["data"]["atoms"], "traf"):
+                tfhds = self.get_all(traf["data"]["atoms"], "tfhd")
+                if not tfhds:
+                    continue
+
+                tfhd = tfhds[0]["data"]
+                track_id = tfhd["track-id"]
+                tfhd_flags = tfhd["flags"]["names"]
+                trex = trex_defaults.get(track_id, {})
+
+                if "base-data-offset-present" in tfhd_flags:
+                    base_data_offset = tfhd["base-data-offset"]
+                elif "base-is-moof" in tfhd_flags:
+                    base_data_offset = moof_offset
+                else:
+                    base_data_offset = implicit_offset
+
+                if "default-sample-size-present" in tfhd_flags:
+                    default_sample_size = tfhd["default-sample-size"]
+                else:
+                    default_sample_size = trex.get("default-sample-size", 0)
+
+                if track_id not in frag_samples:
+                    frag_samples[track_id] = ([], [])
+
+                sample_to_offset, sample_sizes = frag_samples[track_id]
+
+                for trun in self.get_all(traf["data"]["atoms"], "trun"):
+                    trun_flags = trun["data"]["flags"]["names"]
+                    sample_count = trun["data"]["sample-count"]
+
+                    self.buf.seek(trun["offset"])
+                    self.buf.pasunit(trun["length"])
+                    self.buf.skip(16)
+
+                    if "data-offset-present" in trun_flags:
+                        cur_offset = base_data_offset + self.buf.ri32()
+                    else:
+                        cur_offset = implicit_offset
+
+                    if "first-sample-flags-present" in trun_flags:
+                        self.buf.skip(4)
+
+                    has_duration = "sample-duration-present" in trun_flags
+                    has_size = "sample-size-present" in trun_flags
+                    has_flags = "sample-flags-present" in trun_flags
+                    has_cto = "sample-composition-time-offsets-present" in trun_flags
+
+                    for i in range(0, sample_count):
+                        if has_duration:
+                            self.buf.skip(4)
+
+                        if has_size:
+                            size = self.buf.ru32()
+                        else:
+                            size = default_sample_size
+
+                        if has_flags:
+                            self.buf.skip(4)
+
+                        if has_cto:
+                            self.buf.skip(4)
+
+                        sample_to_offset.append(cur_offset)
+                        sample_sizes.append(size)
+                        cur_offset += size
+
+                    implicit_offset = cur_offset
+                    self.buf.sapunit()
+
+        return frag_samples
 
     def process_heif_mdat(self, atoms):
         meta = self.get_all(atoms, "meta")[0]["data"]["atoms"]
