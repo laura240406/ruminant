@@ -790,6 +790,74 @@ class RIFFModule(module.RuminantModule):
 
         return streams
 
+    def read_djvu_zone(
+        self,
+        tbuf: Buf,
+        parent_x: int,
+        parent_y: int,
+        parent_h: int,
+        parent_start: int,
+        prev: dict | None,
+        is_root: bool = False,
+    ) -> dict:
+        zone_types = {
+            1: "page",
+            2: "column",
+            3: "region",
+            4: "paragraph",
+            5: "line",
+            6: "word",
+            7: "character",
+        }
+
+        ztype = tbuf.ru8()
+        rx = tbuf.ru16() - 0x8000
+        ry = tbuf.ru16() - 0x8000
+        rw = tbuf.ru16() - 0x8000
+        rh = tbuf.ru16() - 0x8000
+        rstart = tbuf.ru16() - 0x8000
+        rlen = tbuf.ru24()
+        child_count = tbuf.ru24()
+
+        if is_root:
+            zx = rx
+            zy = ry
+            zstart = rstart
+        elif prev is None:
+            zx = parent_x + rx
+            zy = parent_y + parent_h - (ry + rh)
+            zstart = parent_start + rstart
+        else:
+            if ztype in (1, 4, 5):
+                zx = prev["x"] + rx
+                zy = prev["y"] - (ry + rh)
+            else:
+                zx = prev["x"] + prev["width"] + rx
+                zy = prev["y"] + ry
+
+            zstart = prev["text-start"] + prev["text-length"] + rstart
+
+        zone: dict = {
+            "type": utils.unraw(ztype, 1, zone_types, True),
+            "x": zx,
+            "y": zy,
+            "width": rw,
+            "height": rh,
+            "text-start": zstart,
+            "text-length": rlen,
+        }
+
+        if child_count > 0:
+            zone["children"] = []
+            prev_child = None
+
+            for _ in range(0, child_count):
+                child = self.read_djvu_zone(tbuf, zx, zy, rh, zstart, prev_child)
+                zone["children"].append(child)
+                prev_child = child
+
+        return zone
+
     def read_chunk(self) -> dict:
         chunk = {}
 
@@ -985,19 +1053,102 @@ class RIFFModule(module.RuminantModule):
                 chunk["data"]["height"] = self.buf.ru16()
                 chunk["data"]["minor-version"] = self.buf.ru8()
                 chunk["data"]["major-version"] = self.buf.ru8()
-                chunk["data"]["dpi"] = self.buf.ru16()
+                chunk["data"]["dpi"] = self.buf.ru16l()
                 chunk["data"]["gamma"] = self.buf.ru8() / 10
 
                 flags = self.buf.ru8()
                 chunk["data"]["flags"] = {
                     "raw": flags,
                     "rotation": {
+                        0: "0 degrees",
                         1: "0 degrees",
                         6: "90 degrees counter clockwise",
                         2: "180 degrees",
                         5: "90 degrees clockwise",
                     }.get(flags & 0x07, f"Unknown ({flags & 0x07})"),
                 }
+            case "DIRM":
+                flags = self.buf.ru8()
+                is_bundled = bool(flags & 0x80)
+                chunk["data"]["bundled"] = is_bundled
+                chunk["data"]["version"] = flags & 0x7f
+                count = self.buf.ru16()
+                chunk["data"]["file-count"] = count
+
+                offsets = [self.buf.ru32() for _ in range(0, count)] if is_bundled else []
+                bzz_buf = Buf(utils.djvu_bzz_decompress(self.buf.read(length - (self.buf.tell() - chunk["offset"] - 8))))
+
+                sizes = [bzz_buf.ru24() for _ in range(0, count)]
+                raw_flags = [bzz_buf.ru8() for _ in range(0, count)]
+
+                chunk["data"]["files"] = []
+                for i in range(0, count):
+                    f: dict = {}
+                    ef = raw_flags[i]
+                    f["type"] = utils.unraw(
+                        ef & 0x3f,
+                        1,
+                        {0: "include", 1: "page", 2: "thumbnails", 3: "shared-anno"},
+                        True,
+                    )
+                    if is_bundled:
+                        f["offset"] = offsets[i]
+                    f["size"] = sizes[i]
+                    f["id"] = bzz_buf.rzs()
+                    if ef & 0x80:
+                        f["name"] = bzz_buf.rzs()
+                    if ef & 0x40:
+                        f["title"] = bzz_buf.rzs()
+
+                    chunk["data"]["files"].append(f)
+            case "TXTz" | "TXTa":
+                raw = self.buf.read(length)
+                if typ == "TXTz":
+                    raw = utils.djvu_bzz_decompress(raw)
+
+                tbuf = Buf(raw)
+                text_length = tbuf.ru24()
+                chunk["data"]["text"] = utils.decode(tbuf.read(text_length))
+
+                if tbuf.available() > 0:
+                    chunk["data"]["version"] = tbuf.ru8()
+                    chunk["data"]["zones"] = self.read_djvu_zone(tbuf, 0, 0, 0, 0, None, is_root=True)
+            case "FGbz":
+                hdr = self.buf.ru8()
+                has_indices = bool(hdr & 0x80)
+                chunk["data"]["version"] = hdr & 0x7f
+                palette_size = self.buf.ru16()
+                chunk["data"]["palette-size"] = palette_size
+                chunk["data"]["palette"] = []
+                for _ in range(0, palette_size):
+                    b = self.buf.ru8()
+                    g = self.buf.ru8()
+                    r = self.buf.ru8()
+                    chunk["data"]["palette"].append({"red": r, "green": g, "blue": b})
+
+                if has_indices and self.buf.hasunit(3):
+                    index_count = self.buf.ru24()
+                    chunk["data"]["index-count"] = index_count
+                    ibuf = Buf(utils.djvu_bzz_decompress(self.buf.read(length - (self.buf.tell() - chunk["offset"] - 8))))
+                    chunk["data"]["indices"] = [ibuf.ru16() for _ in range(0, index_count)]
+            case "BG44":
+                serial = self.buf.ru8()
+                chunk["data"]["serial"] = serial
+                chunk["data"]["slices"] = self.buf.ru8()
+                if serial == 0:
+                    ver = self.buf.ru8()
+                    chunk["data"]["major-version"] = ver & 0x7f
+                    chunk["data"]["grayscale"] = bool(ver & 0x80)
+                    chunk["data"]["minor-version"] = self.buf.ru8()
+                    chunk["data"]["width"] = self.buf.ru16()
+                    chunk["data"]["height"] = self.buf.ru16()
+                    chunk["data"]["crcb-delay"] = self.buf.ru8() & 0x7f
+
+                with self.buf.subunit():
+                    chunk["data"]["blob"] = chew(self.buf, blob_mode=True)
+            case "Sjbz":
+                with self.buf.subunit():
+                    chunk["data"]["blob"] = chew(self.buf, blob_mode=True)
             case "INCL":
                 chunk["data"]["id"] = utils.decode(self.buf.readunit()).rstrip("\x00")
             case "fact":

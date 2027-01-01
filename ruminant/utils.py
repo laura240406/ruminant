@@ -21,6 +21,7 @@ from .constants import (
     XXH_PRIME4,
     XXH_PRIME5,
     XXH_MASK,
+    DJVU_ZP_TABLE,
 )
 from .buf import Buf, _decode, UnitException
 from .modules import chew
@@ -2833,3 +2834,245 @@ def stream_zstd(src, dst, compressed_size, chunk_size=1 << 24):
         decompressor = ZstdDecompressor()
         while src.hasunit():
             dst.write(decompressor.decompress_frame(src))
+
+
+DJVU_ZP_P = tuple(row[0] for row in DJVU_ZP_TABLE)
+DJVU_ZP_M = tuple(row[1] for row in DJVU_ZP_TABLE)
+DJVU_ZP_UP = tuple(row[2] for row in DJVU_ZP_TABLE)
+DJVU_ZP_DN = tuple(row[3] for row in DJVU_ZP_TABLE)
+DJVU_ZP_FFZT = tuple(next((k for k in range(8) if not (i & (0x80 >> k))), 8) for i in range(256))
+
+
+class DjvuZPDecoder:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0
+        self.a = 0
+        self.code = (self.read_byte() << 8) | self.read_byte()
+        self.delay = 25
+        self.scount = 0
+        self.buffer = 0
+        self.preload()
+        self.fence = self.code if self.code < 0x8000 else 0x7fff
+
+    def read_byte(self) -> int:
+        if self.pos < len(self.data):
+            b = self.data[self.pos]
+            self.pos += 1
+            return b
+
+        return 0xff
+
+    def preload(self) -> None:
+        while self.scount <= 24:
+            if self.pos < len(self.data):
+                b = self.data[self.pos]
+                self.pos += 1
+            else:
+                b = 0xff
+                self.delay -= 1
+                if self.delay < 1:
+                    raise EOFError("End of DjVu ZP stream")
+
+            self.buffer = ((self.buffer << 8) | b) & 0xffffffff
+            self.scount += 8
+
+    def ffz(self, x: int) -> int:
+        return (DJVU_ZP_FFZT[x & 0xff] + 8) if x >= 0xff00 else DJVU_ZP_FFZT[(x >> 8) & 0xff]
+
+    def decode_bit_simple(self) -> int:
+        z = 0x8000 + (self.a >> 1)
+
+        if z > self.code:
+            z = 0x10000 - z
+            self.a += z
+            self.code += z
+            shift = self.ffz(self.a)
+            self.scount -= shift
+            self.a = (self.a << shift) & 0xffff
+            self.code = ((self.code << shift) & 0xffff) | ((self.buffer >> self.scount) & ((1 << shift) - 1))
+
+            if self.scount < 16:
+                self.preload()
+
+            self.fence = self.code if self.code < 0x8000 else 0x7fff
+            return 1
+        else:
+            self.scount -= 1
+            self.a = (z << 1) & 0xffff
+            self.code = ((self.code << 1) & 0xffff) | ((self.buffer >> self.scount) & 1)
+
+            if self.scount < 16:
+                self.preload()
+
+            self.fence = self.code if self.code < 0x8000 else 0x7fff
+            return 0
+
+    def decode_raw(self, bits: int) -> int:
+        n = 1
+        limit = 1 << bits
+        while n < limit:
+            n = (n << 1) | self.decode_bit_simple()
+
+        return n - limit
+
+    def decode_ctx(self, ctx: list[int], idx: int) -> int:
+        c = ctx[idx]
+        z = self.a + DJVU_ZP_P[c]
+        if z <= self.fence:
+            self.a = z
+            return c & 1
+
+        bit = c & 1
+        d = 0x6000 + ((z + self.a) >> 2)
+        if z > d:
+            z = d
+
+        if z > self.code:
+            z = 0x10000 - z
+            self.a += z
+            self.code += z
+            ctx[idx] = DJVU_ZP_DN[c]
+            shift = self.ffz(self.a)
+            self.scount -= shift
+            self.a = (self.a << shift) & 0xffff
+            self.code = ((self.code << shift) & 0xffff) | ((self.buffer >> self.scount) & ((1 << shift) - 1))
+
+            if self.scount < 16:
+                self.preload()
+
+            self.fence = self.code if self.code < 0x8000 else 0x7fff
+            return bit ^ 1
+        else:
+            if self.a >= DJVU_ZP_M[c]:
+                ctx[idx] = DJVU_ZP_UP[c]
+
+            self.scount -= 1
+            self.a = (z << 1) & 0xffff
+            self.code = ((self.code << 1) & 0xffff) | ((self.buffer >> self.scount) & 1)
+
+            if self.scount < 16:
+                self.preload()
+
+            self.fence = self.code if self.code < 0x8000 else 0x7fff
+            return bit
+
+    def decode_binary(self, ctx: list[int], base: int, bits: int) -> int:
+        n = 1
+        limit = 1 << bits
+        while n < limit:
+            n = (n << 1) | self.decode_ctx(ctx, base + n - 1)
+
+        return n - limit
+
+
+def djvu_bzz_decompress(data: bytes) -> bytes:
+    zp = DjvuZPDecoder(data)
+    ctx = [0] * 300
+    out = bytearray()
+
+    while True:
+        size = zp.decode_raw(24)
+        if size == 0:
+            break
+
+        if size > 4096 * 1024:
+            raise ValueError(f"Invalid BZZ block size: {size}")
+
+        fshift = 0
+        if zp.decode_bit_simple():
+            fshift += 1
+            if zp.decode_bit_simple():
+                fshift += 1
+
+        mtf = list(range(256))
+        freq = [0, 0, 0, 0]
+        fadd = 4
+        mtfno = 3
+        markerpos = -1
+        buf = bytearray(size)
+
+        for i in range(0, size):
+            ctxid = 2 if mtfno > 2 else mtfno
+            if zp.decode_ctx(ctx, ctxid):
+                mtfno = 0
+            elif zp.decode_ctx(ctx, 3 + ctxid):
+                mtfno = 1
+            elif zp.decode_ctx(ctx, 6):
+                mtfno = 2 + zp.decode_binary(ctx, 7, 1)
+            elif zp.decode_ctx(ctx, 8):
+                mtfno = 4 + zp.decode_binary(ctx, 9, 2)
+            elif zp.decode_ctx(ctx, 12):
+                mtfno = 8 + zp.decode_binary(ctx, 13, 3)
+            elif zp.decode_ctx(ctx, 20):
+                mtfno = 16 + zp.decode_binary(ctx, 21, 4)
+            elif zp.decode_ctx(ctx, 36):
+                mtfno = 32 + zp.decode_binary(ctx, 37, 5)
+            elif zp.decode_ctx(ctx, 68):
+                mtfno = 64 + zp.decode_binary(ctx, 69, 6)
+            elif zp.decode_ctx(ctx, 132):
+                mtfno = 128 + zp.decode_binary(ctx, 133, 7)
+            else:
+                mtfno = 256
+                buf[i] = 0
+                markerpos = i
+                continue
+
+            c = mtf[mtfno]
+            buf[i] = c
+            fadd += fadd >> fshift
+            if fadd > 0x10000000:
+                fadd >>= 24
+                freq[0] >>= 24
+                freq[1] >>= 24
+                freq[2] >>= 24
+                freq[3] >>= 24
+
+            fc = fadd + (freq[mtfno] if mtfno < 4 else 0)
+            k = mtfno
+            while k >= 4:
+                mtf[k] = mtf[k - 1]
+                k -= 1
+
+            while k > 0 and fc >= freq[k - 1]:
+                mtf[k] = mtf[k - 1]
+                freq[k] = freq[k - 1]
+                k -= 1
+
+            mtf[k] = c
+            freq[k] = fc
+
+        if markerpos < 1 or markerpos >= size:
+            raise ValueError("Corrupt BZZ stream (invalid marker position)")
+
+        posn = [0] * size
+        count = [0] * 256
+        for i in range(0, size):
+            if i == markerpos:
+                continue
+
+            c = buf[i]
+            posn[i] = (c << 24) | (count[c] & 0xffffff)
+            count[c] += 1
+
+        last = 1
+        for i in range(0, 256):
+            tmp = count[i]
+            count[i] = last
+            last += tmp
+
+        i = 0
+        last = size - 1
+        while last > 0:
+            n = posn[i]
+            c = n >> 24
+            last -= 1
+            buf[last] = c
+            i = count[c] + (n & 0xffffff)
+
+        if i != markerpos:
+            raise ValueError("Corrupt BZZ stream (BWT reconstruction failed)")
+
+        out.extend(buf[: size - 1])
+
+    return bytes(out)
