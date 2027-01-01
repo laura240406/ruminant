@@ -1,7 +1,10 @@
 from .. import module, utils, ruminant_types
 from ..buf import Buf
 from . import chew
+import base64
+import hashlib
 import struct
+import zlib
 from xml.etree import ElementTree as ET
 
 
@@ -653,5 +656,140 @@ class AndroidXmlModule(module.RuminantModule):
 
         meta["root-chunk"] = self.read_chunk()
         meta["content"] = chew(self.reconstruct(meta["root-chunk"]).encode("utf-8"))
+
+        return meta
+
+
+@module.register
+class AndroidBackupModule(module.RuminantModule):
+    desc = "Android Backup files produced by adb backup."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        return buf.peek(15) == b"ANDROID BACKUP\n"
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "android-backup"
+        self.buf.skip(15)
+        meta["version"] = int(self.buf.rl().decode("utf-8"))
+        meta["compressed"] = int(self.buf.rl().decode("utf-8")) == 1
+        meta["encryption"] = self.buf.rl().decode("utf-8")
+
+        if meta["encryption"] == "AES-256":
+            meta["encryption-parameters"] = {}
+            meta["encryption-parameters"]["salt"] = bytes.fromhex(self.buf.rl().decode("utf-8")).hex()
+            meta["encryption-parameters"]["checksum-salt"] = bytes.fromhex(self.buf.rl().decode("utf-8")).hex()
+            meta["encryption-parameters"]["pbkdf2-rounds"] = int(self.buf.rl().decode("utf-8"))
+            meta["encryption-parameters"]["iv"] = bytes.fromhex(self.buf.rl().decode("utf-8")).hex()
+            meta["encryption-parameters"]["master-key"] = base64.b64decode(self.buf.rl()).hex()
+        else:
+            fd = utils.tempfd()
+            d = zlib.decompressobj(wbits=15)
+
+            offset = 0
+            while True:
+                try:
+                    block = self.buf.read(1 << 24, free=True)
+                    offset += len(block)
+                    assert len(block) > 0
+                except Exception:
+                    break
+
+                fd.write(d.decompress(block))
+
+            self.buf.seek(offset - len(d.unused_data))
+
+            fd.seek(0)
+            meta["data"] = chew(fd)
+
+        return meta
+
+
+@module.register
+class DexModule(module.RuminantModule):
+    dev = True
+    desc = "Dalvik Executable files."
+
+    @staticmethod
+    def identify(buf: Buf, ctx={}) -> bool:
+        if buf.peek(4) != b"dex\n":
+            return False
+
+        with buf:
+            buf.skip(4)
+            try:
+                int(buf.rs(4))
+                return True
+            except Exception:
+                return False
+
+    def chew(self) -> ruminant_types.JSON:
+        meta: dict = {}
+        meta["type"] = "dex"
+
+        self.buf.skip(4)
+        meta["header"] = {}
+        meta["header"]["version"] = int(self.buf.rs(4))
+        meta["header"]["checksum"] = {"raw": hex(self.buf.ru32l())[2:].zfill(8)}
+        meta["header"]["signature"] = {"raw": self.buf.rh(20)}
+        meta["header"]["file-size"] = self.buf.ru32l()
+
+        meta["header"]["header-size"] = self.buf.ru32l()
+        self.buf.pasunit(meta["header"]["header-size"] - 40)
+
+        assert self.buf.ru32l() == 0x12345678, "file is big-endian"
+        meta["header"]["link"] = {"size": self.buf.ru32l(), "offset": self.buf.ru32l()}
+        meta["header"]["map-offset"] = self.buf.ru32l()
+
+        for prefix in [
+            "string-ids",
+            "type-ids",
+            "proto-ids",
+            "field-ids",
+            "method-ids",
+            "class-defs",
+            "data",
+        ]:
+            meta["header"][prefix] = {
+                "size": self.buf.ru32l(),
+                "offset": self.buf.ru32l(),
+            }
+
+        if self.buf.hasunit():
+            meta["header"]["container-size"] = self.buf.ru32l()
+            meta["header"]["header-offset"] = self.buf.ru32l()
+
+        self.buf.sapunit()
+
+        # strings
+        self.buf.seek(meta["header"]["string-ids"]["offset"])
+        self.buf.pasunit(meta["header"]["string-ids"]["size"])
+
+        meta["strings"] = []
+        while self.buf.unit is not None and self.buf.unit >= 4:
+            offset = self.buf.ru32l()
+            with self.buf:
+                self.buf.resetunit()
+                self.buf.seek(offset)
+                meta["strings"].append(self.buf.rs(self.buf.ruleb()))
+
+        self.buf.sapunit()
+
+        # calculate checksums
+        self.buf.seek(12)
+        checksum = hex(zlib.adler32(self.buf.read(meta["header"]["file-size"] - 12)))[2:].zfill(8)
+        meta["header"]["checksum"]["correct"] = meta["header"]["checksum"]["raw"] == checksum
+        if not meta["header"]["checksum"]["correct"]:
+            meta["header"]["checksum"]["actual"] = checksum
+
+        self.buf.seek(32)
+        signature = hashlib.sha1(self.buf.read(meta["header"]["file-size"] - 32)).hexdigest()
+        meta["header"]["signature"]["correct"] = meta["header"]["signature"]["raw"] == signature
+        if not meta["header"]["signature"]["correct"]:
+            meta["header"]["signature"]["actual"] = signature
+
+        # seek to end
+        self.buf.seek(meta["header"]["file-size"])
 
         return meta

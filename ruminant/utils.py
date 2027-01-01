@@ -3163,3 +3163,26 @@ class TreeOutputter(object):
         self.fd.seek(0)
 
         self.target["blob"] = chew(self.fd, blob_mode=True)
+
+
+class Span(object):
+    def __init__(self) -> None:
+        self.ranges: list[list[int]] = []
+
+    def add(self, address: int, length: int) -> None:
+        self.ranges.append([address, address + length])
+
+        self._fix()
+
+    def _fix(self) -> None:
+        new_ranges: list[list[int]] = []
+        ranges = sorted(self.ranges, key=lambda x: x[0])
+
+        for r in ranges:
+            new_ranges.append(r)
+
+            if len(new_ranges) >= 2 and new_ranges[-2][1] == new_ranges[-1][0]:
+                new_ranges[-2][1] = new_ranges[-1][1]
+                new_ranges.pop()
+
+        self.ranges = new_ranges
