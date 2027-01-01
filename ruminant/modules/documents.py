@@ -576,34 +576,80 @@ class PdfModule(module.RuminantModule):
 
 @module.register
 class Ole2Module(module.RuminantModule):
-    dev = True
     desc = "OLE2 files.\nThis includes DOC files and MSI files."
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
         return buf.peek(8) == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
-    def read(self, start, length):
-        blob = b""
-        while True:
-            if length <= 0:
+    def sector_offset(self, sector: int) -> int:
+        return (sector + 1) * self.sector_size
+
+    def read_chain(self, start: int, length: int | None = None):
+        fd = utils.tempfd()
+        remaining = length
+        seen: set[int] = set()
+
+        while 0 <= start < len(self.sector_fat) and start not in seen:
+            if remaining is not None and remaining <= 0:
                 break
 
-            self.buf.seek(512 + self.sector_size * self.sector_fat[start])
-            blob += self.buf.read(min(length, self.sector_size))
-            length -= self.sector_size
+            seen.add(start)
+            offset = self.sector_offset(start)
+            if offset >= self.buf.size():
+                break
 
-            start = self.master_fat[start]
+            self.buf.seek(offset)
+            to_read = self.sector_size if remaining is None else min(remaining, self.sector_size)
+            to_read = min(to_read, self.buf.available())
+            data = self.buf.read(to_read)
+            if not data:
+                break
 
-        return blob
+            fd.write(data)
+            if remaining is not None:
+                remaining -= len(data)
 
-    def read_direntry(self):
-        entry = {}
-        name = self.buf.read(64)
-        name = name[: self.buf.ru16l() - 2]
-        entry["name"] = name.decode("utf16")
+            start = self.sector_fat[start]
+
+        fd.seek(0)
+        return fd
+
+    def read_mini(self, mini_stream_buf: Buf, start: int, length: int):
+        fd = utils.tempfd()
+        remaining = length
+        seen: set[int] = set()
+
+        while remaining > 0 and 0 <= start < len(self.short_sector_fat) and start not in seen:
+            seen.add(start)
+            offset = start * self.short_sector_size
+            if offset >= mini_stream_buf.size():
+                break
+
+            mini_stream_buf.seek(offset)
+            to_read = min(remaining, self.short_sector_size, mini_stream_buf.available())
+            data = mini_stream_buf.read(to_read)
+            if not data:
+                break
+
+            fd.write(data)
+            remaining -= len(data)
+
+            start = self.short_sector_fat[start]
+
+        fd.seek(0)
+        return fd
+
+    def read_direntry(self, buf: Buf, major_version: int) -> dict:
+        entry: dict = {}
+        raw_name = buf.read(64)
+        name_len = buf.ru16l()
+        if name_len >= 2:
+            entry["name"] = raw_name[: min(name_len - 2, 64)].decode("utf-16le", errors="replace")
+        else:
+            entry["name"] = ""
         entry["type"] = utils.unraw(
-            self.buf.ru8(),
+            buf.ru8(),
             1,
             {
                 0x00: "Empty",
@@ -615,19 +661,63 @@ class Ole2Module(module.RuminantModule):
             },
             True,
         )
-        entry["color"] = utils.unraw(self.buf.ru8(), 1, {0x00: "Black", 0x01: "Red"}, True)
-        entry["left"] = self.buf.ri32l()
-        entry["right"] = self.buf.ri32l()
-        entry["root"] = self.buf.ri32l()
-        entry["guid"] = self.buf.rguid()
-        entry["user-flags"] = self.buf.ru32l()
-        entry["creation-timestamp"] = self.buf.ru64l()
-        entry["modification-timestamp"] = self.buf.ru64l()
-        entry["start"] = self.buf.ru32l()
-        entry["size"] = self.buf.ru32l()
-        entry["unused"] = self.buf.ru32l()
+        entry["color"] = utils.unraw(buf.ru8(), 1, {0x00: "Red", 0x01: "Black"}, True)
+        entry["left"] = buf.ri32l()
+        entry["right"] = buf.ri32l()
+        entry["root"] = buf.ri32l()
+        entry["guid"] = buf.rguid()
+        entry["user-flags"] = buf.ru32l()
+        creation_ts = buf.ru64l()
+        entry["creation-timestamp"] = utils.filetime_to_date(creation_ts) if creation_ts else None
+        mod_ts = buf.ru64l()
+        entry["modification-timestamp"] = utils.filetime_to_date(mod_ts) if mod_ts else None
+        entry["start"] = buf.ri32l()
+
+        if major_version == 4:
+            entry["size"] = buf.ru64l()
+        else:
+            entry["size"] = buf.ru32l()
+            entry["unused"] = buf.ru32l()
 
         return entry
+
+    def build_tree(self, entries: list[dict], mini_stream_buf: Buf | None, root_id: int, visited: set[int]) -> list[dict]:
+        children: list[dict] = []
+        stack: list[int] = []
+        curr = root_id
+
+        while stack or (0 <= curr < len(entries)):
+            while 0 <= curr < len(entries) and curr not in visited:
+                visited.add(curr)
+                stack.append(curr)
+                curr = entries[curr]["left"]
+
+            if not stack:
+                break
+
+            node_id = stack.pop()
+            entry = entries[node_id]
+
+            if entry["type"] != "Empty":
+                node = dict(entry)
+                if node["type"] in ("User storage", "Root storage"):
+                    node["children"] = self.build_tree(entries, mini_stream_buf, node["root"], visited)
+                elif node["type"] == "User stream":
+                    size = node["size"]
+                    if size == 0:
+                        node["blob"] = chew(b"")
+                    elif size < self.min_standard_size and mini_stream_buf is not None:
+                        with self.read_mini(mini_stream_buf, node["start"], size) as fd:
+                            node["blob"] = chew(fd)
+                    else:
+                        with self.read_chain(node["start"], size) as fd:
+                            node["blob"] = chew(fd)
+
+                children.append(node)
+
+            curr = entry["right"]
+
+        return children
 
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
@@ -642,11 +732,14 @@ class Ole2Module(module.RuminantModule):
         meta["header"]["sector-size"] = 1 << self.buf.ru16l()
         self.sector_size = meta["header"]["sector-size"]
         meta["header"]["short-sector-size"] = 1 << self.buf.ru16l()
-        meta["header"]["reserved1"] = self.buf.rh(10)
+        self.short_sector_size = meta["header"]["short-sector-size"]
+        meta["header"]["reserved1"] = self.buf.rh(6)
+        meta["header"]["directory-sector-count"] = self.buf.ru32l()
         meta["header"]["fat-sector-count"] = self.buf.ru32l()
         meta["header"]["directory-start"] = self.buf.ru32l()
         meta["header"]["reserved2"] = self.buf.rh(4)
         meta["header"]["minimum-standard-size"] = self.buf.ru32l()
+        self.min_standard_size = meta["header"]["minimum-standard-size"]
         meta["header"]["short-fat-start"] = self.buf.ri32l()
         meta["header"]["short-fat-size"] = self.buf.ru32l()
         meta["header"]["master-fat-start"] = self.buf.ri32l()
@@ -658,16 +751,23 @@ class Ole2Module(module.RuminantModule):
 
         msat = meta["header"]["master-fat-start"]
         remaining = meta["header"]["master-fat-size"]
-        while remaining > 0:
-            for i in range(0, self.sector_size // 4):
+        seen_difat: set[int] = set()
+        while remaining > 0 and msat >= 0 and msat not in seen_difat:
+            seen_difat.add(msat)
+            self.buf.seek(self.sector_offset(msat))
+
+            for i in range(0, self.sector_size // 4 - 1):
                 self.master_fat.append(self.buf.ri32l())
 
+            msat = self.buf.ri32l()
             remaining -= 1
-            msat = self.master_fat[msat]
 
         self.sector_fat = []
         for i in range(0, meta["header"]["fat-sector-count"]):
-            self.buf.seek(self.master_fat[i] * self.sector_size + 512)
+            if i >= len(self.master_fat) or self.master_fat[i] < 0:
+                break
+
+            self.buf.seek(self.sector_offset(self.master_fat[i]))
 
             for j in range(0, self.sector_size // 4):
                 self.sector_fat.append(self.buf.ri32l())
@@ -675,8 +775,10 @@ class Ole2Module(module.RuminantModule):
         self.short_sector_fat = []
         ssat = meta["header"]["short-fat-start"]
         remaining = meta["header"]["short-fat-size"]
-        while remaining > 0:
-            self.buf.seek(512 + ssat * self.sector_size)
+        seen_minifat: set[int] = set()
+        while remaining > 0 and 0 <= ssat < len(self.sector_fat) and ssat not in seen_minifat:
+            seen_minifat.add(ssat)
+            self.buf.seek(self.sector_offset(ssat))
 
             for i in range(0, self.sector_size // 4):
                 self.short_sector_fat.append(self.buf.ri32l())
@@ -684,10 +786,35 @@ class Ole2Module(module.RuminantModule):
             remaining -= 1
             ssat = self.sector_fat[ssat]
 
-        self.buf.seek(512 + meta["header"]["directory-start"] * self.sector_size)
-        meta["root"] = self.read_direntry()
+        entries: list[dict] = []
+        major_version = meta["header"]["major-version"]
+        with self.read_chain(meta["header"]["directory-start"]) as dir_fd:
+            dir_buf = Buf(dir_fd)
+            while dir_buf.available() >= 128:
+                entries.append(self.read_direntry(dir_buf, major_version))
 
-        self.buf.seek(512 + max(max(self.master_fat), max(self.sector_fat), max(self.short_sector_fat)) * self.sector_size)
+        if entries:
+            root = dict(entries[0])
+            visited: set[int] = {0}
+            if root["start"] >= 0 and root["size"] > 0:
+                with self.read_chain(root["start"], root["size"]) as mini_fd:
+                    root["children"] = self.build_tree(entries, Buf(mini_fd), root["root"], visited)
+            else:
+                root["children"] = self.build_tree(entries, None, root["root"], visited)
+
+            meta["root"] = root
+        else:
+            meta["root"] = None
+
+        last_sector = -1
+        for i, val in enumerate(self.sector_fat):
+            if val != -1:
+                last_sector = i
+
+        if last_sector >= 0:
+            self.buf.seek(min(self.sector_offset(last_sector) + self.sector_size, self.buf.size()))
+        else:
+            self.buf.seek(min(self.sector_size, self.buf.size()))
 
         return meta
 
