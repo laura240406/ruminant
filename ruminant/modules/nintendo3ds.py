@@ -505,6 +505,7 @@ class DarcModule(module.RuminantModule):
                 for j in range(i + 1, pair[0]["length"]):
                     m[j][1] = i
 
+        tar = utils.TreeOutputter.request(meta)
         max_offset = meta["header"]["file-data-offset"]
         for pair in m:
             if not pair[0]["folder"]:
@@ -513,6 +514,12 @@ class DarcModule(module.RuminantModule):
                 self.buf.seek(pair[0]["offset"])
                 with self.buf.sub(pair[0]["length"]):
                     pair[0]["blob"] = chew(self.buf)
+
+                    if tar:
+                        self.buf.seek(0)
+                        tar.add_file(pair[0]["name"], self.buf)
+            elif tar and pair[1] is not None:
+                tar.add_directory(pair[0]["name"])
 
             if pair[1] is None:
                 continue
@@ -523,6 +530,9 @@ class DarcModule(module.RuminantModule):
             m[pair[1]][0]["children"].append(pair[0])
 
         meta["files"] = m[0][0]
+
+        if tar:
+            tar.finalize()
 
         self.buf.seek(max_offset)
         meta["hmac"] = self.buf.rh(32)

@@ -7,6 +7,11 @@ from .constants import (
     PGP_SIGNATURE_TYPES,
     PGP_S2K_TYPES,
     CXX_OPERATORS,
+    RUST_LEGACY_ESCAPES,
+    CXX_BUILTIN_TYPES,
+    CXX_EXT_BUILTIN_TYPES,
+    CXX_STD_ABBREVS,
+    RUST_V0_BASIC_TYPES,
     CTR_FIRM_MODULI,
     ZSTD_LL_DIST,
     ZSTD_ML_DIST,
@@ -1345,136 +1350,846 @@ def read_cbor(buf):
     return value
 
 
-def _demangle(name, top=None):
-    modifiers = []
-    while name[0] in "PK":
-        modifiers.append(name[0])
-        name = name[1:]
+RUST_LEGACY_RE = re.compile(r"\$u([0-9a-fA-F]+)\$|\$(?:LT|GT|LP|RP|BP|RF|C|SP)\$|\.\.")
 
-    for k, v in CXX_OPERATORS.items():
-        if name.startswith(k):
-            return v, name[len(k) :]
 
-    if name[0] in "vbcahstijlmxyfdew" or name[:2] == "Dn":
-        typ = ""
-        if "K" in modifiers:
-            typ += "const "
+def unescape_rust_legacy(s: str) -> str:
+    if "$" not in s and ".." not in s:
+        return s
 
-        typ += {
-            "v": "void",
-            "b": "bool",
-            "c": "char",
-            "a": "signed char",
-            "h": "unsigned char",
-            "s": "short",
-            "t": "unsigned short",
-            "i": "int",
-            "j": "unsigned int",
-            "l": "long",
-            "m": "unsigned long",
-            "x": "long long",
-            "y": "unsigned long long",
-            "f": "float",
-            "d": "double",
-            "e": "long double",
-            "w": "wchar_t",
-            "D": "std::nullptr_t",
-        }[name[0]]
+    def repl(m: re.Match[str]) -> str:
+        code = m.group(1)
 
-        if "P" in modifiers:
-            typ += " *"
+        if code is not None:
+            return chr(int(code, 16))
 
-        if name[0] == "D":
-            name = name[1:]
-        name = name[1:]
+        return RUST_LEGACY_ESCAPES[m.group(0)]
 
-        return typ, name
-    elif name[0] == "N":
-        name = name[1:]
-        parts = []
-        while name[0] != "E":
-            part, name = _demangle(name, parts)
-            parts.append(part)
-        name = name[1:]
-        return "::".join(parts), name
-    elif name[:2] in ("C0", "C1", "C2", "D0", "D1", "D2"):
-        return ("~" if name[0] == "D" else "") + top[-1] + "()", name[2:]
-    elif name[0] == "L":
-        name = name[1:]
-        typ = name[0]
-        name = name[1:]
+    return RUST_LEGACY_RE.sub(repl, s)
 
-        if typ == "b":
-            return ["false", "true"][int(name[0])], name[1:]
-        elif typ in "0123456789":
-            length = typ
-            while name[0] in "0123456789":
-                length += name[0]
-                name = name[1:]
 
-            length = int(length)
-            return name[:length], name[length:]
+def decode_base36(s: str) -> int:
+    return int(s, 36) if s else -1
 
-        raise ValueError(f"Unknown literal type '{typ}'")
-    elif name[:2] == "S_":
-        name = name[2:]
-        return "::".join(top), name
-    elif name[0] == "I":
-        name = name[1:]
-        parts = []
-        while name[0] != "E":
-            part, name = _demangle(name)
-            parts.append(part)
-        name = name[1:]
-        return "<" + ", ".join(parts) + ">", name
-    elif name[0] in "0123456789":
-        length = ""
-        while name[0] in "0123456789":
-            length += name[0]
+
+def decode_base62(s: str) -> int:
+    val = 0
+
+    for c in s:
+        if "0" <= c <= "9":
+            val = val * 62 + (ord(c) - 48)
+        elif "a" <= c <= "z":
+            val = val * 62 + (ord(c) - 87)
+        elif "A" <= c <= "Z":
+            val = val * 62 + (ord(c) - 29)
+        else:
+            raise ValueError(f"Invalid base62 digit {c!r}")
+
+    return val
+
+
+class ItaniumDemangler:
+    def __init__(self, s: str):
+        self.s = s
+        self.n = len(s)
+        self.pos = 0
+        self.subs: list[str] = []
+        self.tparams: list[str] = []
+        self.last_name = ""
+
+    def peek(self, count: int = 1) -> str:
+        return self.s[self.pos : self.pos + count]
+
+    def eat(self, expected: str) -> bool:
+        if self.s.startswith(expected, self.pos):
+            self.pos += len(expected)
+            return True
+
+        return False
+
+    def read_uint(self) -> int:
+        start = self.pos
+
+        while self.pos < self.n and self.s[self.pos].isdigit():
+            self.pos += 1
+
+        if self.pos == start:
+            raise ValueError("Expected integer")
+
+        return int(self.s[start : self.pos])
+
+    def read_source_name(self) -> str:
+        length = self.read_uint()
+
+        if self.pos + length > self.n:
+            raise ValueError("Truncated source name")
+
+        name = self.s[self.pos : self.pos + length]
+        self.pos += length
+
+        if name.startswith("_$"):
             name = name[1:]
 
-        if length == "":
-            print(name)
+        self.last_name = name
+        return name
 
-        length = int(length)
-        res = name[:length]
-        name = name[length:]
+    def read_seq_id(self) -> int:
+        start = self.pos
 
-        if res.startswith("_$"):
-            res = res[1:]
+        while self.pos < self.n and self.s[self.pos].isalnum():
+            self.pos += 1
 
-        return res, name
+        if not self.eat("_"):
+            raise ValueError("Expected '_' after seq-id")
 
+        return decode_base36(self.s[start : self.pos - 1])
+
+    def read_qualifiers(self) -> str:
+        quals = []
+
+        while self.pos < self.n:
+            c = self.s[self.pos]
+
+            if c == "K":
+                quals.append("const")
+            elif c == "V":
+                quals.append("volatile")
+            elif c == "r":
+                quals.append("restrict")
+            else:
+                break
+
+            self.pos += 1
+
+        return " ".join(quals)
+
+    def read_abi_tags(self) -> str:
+        tags = []
+
+        while self.eat("B"):
+            tags.append(self.read_source_name())
+
+        return "".join(f"[abi:{t}]" for t in tags)
+
+    def add_sub(self, val: str) -> str:
+        self.subs.append(val)
+        return val
+
+    def read_substitution(self) -> str:
+        self.pos += 1
+
+        if self.pos >= self.n:
+            raise ValueError("Truncated substitution")
+
+        pair = self.s[self.pos - 1 : self.pos + 1]
+
+        if pair in CXX_STD_ABBREVS:
+            self.pos += 1
+            return CXX_STD_ABBREVS[pair]
+
+        idx = self.read_seq_id() + 1
+
+        if 0 <= idx < len(self.subs):
+            return self.subs[idx]
+
+        raise ValueError(f"Bad substitution index {idx}")
+
+    def read_template_param(self) -> str:
+        self.pos += 1
+        idx = self.read_seq_id() + 1
+
+        if 0 <= idx < len(self.tparams):
+            return self.tparams[idx]
+
+        return f"T{idx}"
+
+    def read_unqualified_name(self) -> str:
+        c = self.peek()
+
+        if c.isdigit():
+            return self.read_source_name() + self.read_abi_tags()
+
+        if self.eat("L"):
+            return self.read_source_name() + self.read_abi_tags()
+
+        two = self.peek(2)
+
+        if two in ("C1", "C2", "C3"):
+            self.pos += 2
+            return self.last_name
+
+        if two in ("D0", "D1", "D2"):
+            self.pos += 2
+            return "~" + self.last_name
+
+        if two == "cv":
+            self.pos += 2
+            return "operator " + self.read_type()
+
+        if two == "li":
+            self.pos += 2
+            return 'operator"" ' + self.read_source_name()
+
+        if two in CXX_OPERATORS:
+            self.pos += 2
+            return CXX_OPERATORS[two]
+
+        raise ValueError(f"Unknown unqualified name at {self.pos}")
+
+    def read_template_args(self) -> str:
+        if not self.eat("I"):
+            raise ValueError("Expected 'I'")
+
+        args = []
+
+        while self.pos < self.n and self.s[self.pos] != "E":
+            args.append(self.read_template_arg())
+
+        if not self.eat("E"):
+            raise ValueError("Expected 'E'")
+
+        return "<" + ", ".join(args) + ">"
+
+    def read_template_arg(self) -> str:
+        if self.eat("X"):
+            expr = self.read_expr()
+            self.eat("E")
+            return expr
+
+        if self.peek() == "L":
+            return self.read_expr()
+
+        if self.eat("J"):
+            pack = []
+
+            while self.pos < self.n and self.s[self.pos] != "E":
+                pack.append(self.read_template_arg())
+
+            self.eat("E")
+            return ", ".join(pack)
+
+        return self.read_type()
+
+    def read_expr(self) -> str:
+        if self.eat("L"):
+            typ = self.read_type()
+            start = self.pos
+
+            while self.pos < self.n and self.s[self.pos] != "E":
+                self.pos += 1
+
+            val = self.s[start : self.pos]
+            self.eat("E")
+
+            if typ == "bool":
+                return "true" if val == "1" else "false"
+
+            if val.startswith("n"):
+                val = "-" + val[1:]
+
+            if typ in ("unsigned int", "long", "unsigned long", "long long", "unsigned long long"):
+                suffix = {
+                    "unsigned int": "u",
+                    "long": "l",
+                    "unsigned long": "ul",
+                    "long long": "ll",
+                    "unsigned long long": "ull",
+                }[typ]
+                return val + suffix
+
+            return val
+
+        two = self.peek(2)
+
+        if two in CXX_OPERATORS:
+            self.pos += 2
+            return CXX_OPERATORS[two]
+
+        if self.peek() == "T":
+            return self.read_template_param()
+
+        if self.peek() == "S":
+            return self.read_substitution()
+
+        if self.peek().isdigit():
+            return self.read_source_name()
+
+        raise ValueError(f"Unsupported expr at {self.pos}")
+
+    def read_nested_name(self) -> tuple[str, bool]:
+        self.pos += 1
+        quals = self.read_qualifiers()
+        ref_qual = ""
+
+        if self.eat("R"):
+            ref_qual = " &"
+        elif self.eat("O"):
+            ref_qual = " &&"
+
+        parts: list[str] = []
+        is_template = False
+        first = True
+
+        while self.pos < self.n and self.s[self.pos] != "E":
+            if first and self.peek(2) == "St":
+                self.pos += 2
+                parts.append("std")
+                first = False
+                continue
+
+            first = False
+            c = self.peek()
+
+            if c == "S":
+                parts.append(self.read_substitution())
+            elif c == "T":
+                parts.append(self.read_template_param())
+            elif c == "M":
+                self.pos += 1
+                self.read_type()
+            elif c == "I":
+                targs = self.read_template_args()
+
+                if parts:
+                    parts[-1] += targs
+                else:
+                    parts.append(targs)
+
+                is_template = True
+                self.add_sub("::".join(parts))
+            else:
+                if c == "N":
+                    nested, _ = self.read_nested_name()
+                    parts.append(nested)
+                else:
+                    part = self.read_unqualified_name()
+                    parts.append(part)
+                    self.add_sub("::".join(parts))
+
+                is_template = False
+
+        if not self.eat("E"):
+            raise ValueError("Expected 'E' closing nested name")
+
+        res = "::".join(parts)
+
+        if quals or ref_qual:
+            suffix = (" " + quals if quals else "") + ref_qual
+            res = res + suffix
+
+        return res, is_template
+
+    def read_type(self) -> str:
+        quals = self.read_qualifiers()
+        c = self.peek()
+
+        if not c:
+            raise ValueError("Unexpected end of type")
+
+        if c == "P":
+            self.pos += 1
+            base = self.read_type()
+            res = self.add_sub(base + "*")
+        elif c == "R":
+            self.pos += 1
+            base = self.read_type()
+            res = self.add_sub(base + "&")
+        elif c == "O":
+            self.pos += 1
+            base = self.read_type()
+            res = self.add_sub(base + "&&")
+        elif c == "A":
+            self.pos += 1
+            dim = ""
+
+            if self.peek() != "_":
+                start = self.pos
+
+                while self.pos < self.n and self.s[self.pos] != "_":
+                    self.pos += 1
+
+                dim = self.s[start : self.pos]
+
+            self.eat("_")
+            elem = self.read_type()
+            res = self.add_sub(f"{elem}[{dim}]")
+        elif c == "M":
+            self.pos += 1
+            cls = self.read_type()
+            member = self.read_type()
+            res = self.add_sub(f"{member} {cls}::*")
+        elif c == "F":
+            self.pos += 1
+            ret = self.read_type()
+            params = []
+
+            while self.pos < self.n and self.s[self.pos] != "E":
+                params.append(self.read_type())
+
+            self.eat("E")
+
+            if params == ["void"]:
+                params = []
+
+            res = self.add_sub(f"{ret}({', '.join(params)})")
+        elif c == "D":
+            two = self.peek(2)
+
+            if two in CXX_EXT_BUILTIN_TYPES:
+                self.pos += 2
+                res = CXX_EXT_BUILTIN_TYPES[two]
+            elif two == "DF":
+                self.pos += 2
+                bits = self.read_uint()
+                self.eat("_")
+                res = f"_Float{bits}"
+            elif two == "p":
+                self.pos += 2
+                return self.read_type() + "..."
+            else:
+                raise ValueError(f"Unknown D-type {two!r}")
+        elif c == "u":
+            self.pos += 1
+            res = self.add_sub(self.read_source_name())
+        elif c in CXX_BUILTIN_TYPES:
+            self.pos += 1
+            res = CXX_BUILTIN_TYPES[c]
+        elif c == "S":
+            res = self.read_substitution()
+
+            if self.peek() == "I":
+                res = self.add_sub(res + self.read_template_args())
+        elif c == "T":
+            res = self.read_template_param()
+
+            if self.peek() == "I":
+                res = self.add_sub(res + self.read_template_args())
+        elif c == "N":
+            res, _ = self.read_nested_name()
+        elif c.isdigit():
+            res = self.add_sub(self.read_source_name() + self.read_abi_tags())
+
+            if self.peek() == "I":
+                res = self.add_sub(res + self.read_template_args())
+        else:
+            raise ValueError(f"Unknown type char {c!r} at {self.pos}")
+
+        if quals:
+            if c in "PROAMF":
+                return self.add_sub(res + " " + quals)
+
+            return self.add_sub(quals + " " + res)
+
+        return res
+
+    def read_encoding(self) -> str:
+        two = self.peek(2)
+
+        if two == "TV":
+            self.pos += 2
+            return "vtable for " + self.read_type()
+
+        if two == "TT":
+            self.pos += 2
+            return "VTT for " + self.read_type()
+
+        if two == "TI":
+            self.pos += 2
+            return "typeinfo for " + self.read_type()
+
+        if two == "TS":
+            self.pos += 2
+            return "typeinfo name for " + self.read_type()
+
+        if two == "GV":
+            self.pos += 2
+            return "guard variable for " + self.read_encoding()
+
+        if two == "Th":
+            self.pos += 2
+            self.read_uint()
+            self.eat("_")
+            return "non-virtual thunk to " + self.read_encoding()
+
+        if two == "Tv":
+            self.pos += 2
+
+            if self.eat("n"):
+                self.read_uint()
+            else:
+                self.read_uint()
+
+            self.eat("_")
+
+            if self.eat("n"):
+                self.read_uint()
+            else:
+                self.read_uint()
+
+            self.eat("_")
+            return "virtual thunk to " + self.read_encoding()
+
+        if self.eat("Z"):
+            func = self.read_encoding()
+            self.eat("E")
+            entity = self.read_encoding()
+            return f"{func}::{entity}"
+
+        has_template = False
+
+        if self.peek() == "N":
+            name, has_template = self.read_nested_name()
+        else:
+            if self.peek(2) == "St":
+                self.pos += 2
+                name = "std::" + self.read_unqualified_name()
+            else:
+                name = self.read_unqualified_name()
+
+            if self.peek() == "I":
+                name += self.read_template_args()
+                has_template = True
+
+        if has_template and self.pos < self.n and self.s[self.pos] not in ".E":
+            self.read_type()
+
+        if self.pos < self.n and self.s[self.pos] not in ".E":
+            params = []
+
+            while self.pos < self.n and self.s[self.pos] not in ".E":
+                params.append(self.read_type())
+
+            if params == ["void"]:
+                params = []
+
+            return f"{name}({', '.join(params)})"
+
+        return name
+
+    def demangle(self) -> str:
+        res = self.read_encoding()
+        return unescape_rust_legacy(res)
+
+
+class RustV0Demangler:
+    def __init__(self, s: str):
+        self.s = s
+        self.n = len(s)
+        self.pos = 0
+
+    def peek(self) -> str:
+        return self.s[self.pos] if self.pos < self.n else ""
+
+    def eat(self, c: str) -> bool:
+        if self.pos < self.n and self.s[self.pos] == c:
+            self.pos += 1
+            return True
+
+        return False
+
+    def read_uint(self) -> int:
+        if self.pos < self.n and self.s[self.pos] == "0":
+            self.pos += 1
+            return 0
+
+        start = self.pos
+
+        while self.pos < self.n and self.s[self.pos].isdigit():
+            self.pos += 1
+
+        if self.pos == start:
+            raise ValueError("Expected decimal integer")
+
+        return int(self.s[start : self.pos])
+
+    def read_base62(self) -> int:
+        start = self.pos
+
+        while self.pos < self.n and self.s[self.pos] != "_":
+            self.pos += 1
+
+        if not self.eat("_"):
+            raise ValueError("Expected '_' after base62 integer")
+
+        if self.pos - 1 == start:
+            return 0
+
+        return decode_base62(self.s[start : self.pos - 1]) + 1
+
+    def read_disambiguator(self) -> int:
+        if self.eat("s"):
+            return self.read_base62() + 1
+
+        return 0
+
+    def read_identifier(self) -> str:
+        is_puny = self.eat("u")
+        length = self.read_uint()
+        self.eat("_")
+
+        if self.pos + length > self.n:
+            raise ValueError("Truncated identifier")
+
+        ident = self.s[self.pos : self.pos + length]
+        self.pos += length
+
+        if is_puny:
+            try:
+                return ident.encode("ascii").decode("punycode")
+            except Exception:
+                return ident
+
+        return ident
+
+    def read_backref(self) -> int:
+        return self.read_base62()
+
+    def read_lifetime(self) -> str:
+        if self.eat("L"):
+            idx = self.read_base62()
+            return "'_" if idx == 0 else f"'_{idx}"
+
+        return ""
+
+    def read_path(self) -> str:
+        c = self.peek()
+
+        if c == "C":
+            self.pos += 1
+            self.read_disambiguator()
+            return self.read_identifier()
+
+        if c == "M":
+            self.pos += 1
+            self.read_disambiguator()
+            impl_path = self.read_path()
+            typ = self.read_type()
+            return f"<{typ}>" if not impl_path else f"<{typ}>"
+
+        if c == "X":
+            self.pos += 1
+            self.read_disambiguator()
+            self.read_path()
+            typ = self.read_type()
+            trait = self.read_path()
+            return f"<{typ} as {trait}>"
+
+        if c == "Y":
+            self.pos += 1
+            typ = self.read_type()
+            trait = self.read_path()
+            return f"<{typ} as {trait}>"
+
+        if c == "N":
+            self.pos += 1
+            ns = self.s[self.pos]
+            self.pos += 1
+            parent = self.read_path()
+            dis = self.read_disambiguator()
+            name = self.read_identifier()
+
+            if ns == "C":
+                return f"{parent}::{{closure#{dis}}}" if name == "" else f"{parent}::{name}"
+
+            if ns == "S":
+                return f"{parent}::{{shim:{name}#{dis}}}"
+
+            return f"{parent}::{name}"
+
+        if c == "I":
+            self.pos += 1
+            base = self.read_path()
+            args = []
+
+            while self.pos < self.n and not self.eat("E"):
+                args.append(self.read_generic_arg())
+
+            return f"{base}::<{', '.join(args)}>"
+
+        if c == "B":
+            self.pos += 1
+            ref = self.read_backref()
+            saved = self.pos
+
+            try:
+                self.pos = ref
+                return self.read_path()
+            finally:
+                self.pos = saved
+
+        raise ValueError(f"Unknown Rust path tag {c!r} at {self.pos}")
+
+    def read_generic_arg(self) -> str:
+        if self.eat("K"):
+            return self.read_const()
+
+        if self.peek() == "L":
+            return self.read_lifetime()
+
+        return self.read_type()
+
+    def read_const(self) -> str:
+        c = self.peek()
+
+        if c == "B":
+            self.pos += 1
+            ref = self.read_backref()
+            saved = self.pos
+
+            try:
+                self.pos = ref
+                return self.read_const()
+            finally:
+                self.pos = saved
+
+        if c == "p":
+            self.pos += 1
+            return "_"
+
+        typ = self.read_type()
+        neg = self.eat("n")
+        start = self.pos
+
+        while self.pos < self.n and self.s[self.pos] != "_":
+            self.pos += 1
+
+        hex_val = self.s[start : self.pos]
+        self.eat("_")
+        val = int(hex_val, 16) if hex_val else 0
+
+        if neg:
+            val = -val
+
+        if typ == "bool":
+            return "true" if val else "false"
+
+        if typ == "char":
+            return repr(chr(val))
+
+        return f"{val}"
+
+    def read_type(self) -> str:
+        c = self.peek()
+
+        if c in RUST_V0_BASIC_TYPES:
+            self.pos += 1
+            return RUST_V0_BASIC_TYPES[c]
+
+        if c == "A":
+            self.pos += 1
+            elem = self.read_type()
+            length = self.read_const()
+            return f"[{elem}; {length}]"
+
+        if c == "S":
+            self.pos += 1
+            return f"[{self.read_type()}]"
+
+        if c == "T":
+            self.pos += 1
+            elems = []
+
+            while self.pos < self.n and not self.eat("E"):
+                elems.append(self.read_type())
+
+            if len(elems) == 1:
+                return f"({elems[0]},)"
+
+            return f"({', '.join(elems)})"
+
+        if c == "R":
+            self.pos += 1
+            lt = self.read_lifetime()
+            return f"&{lt + ' ' if lt else ''}{self.read_type()}"
+
+        if c == "Q":
+            self.pos += 1
+            lt = self.read_lifetime()
+            return f"&{lt + ' ' if lt else ''}mut {self.read_type()}"
+
+        if c == "P":
+            self.pos += 1
+            return f"*const {self.read_type()}"
+
+        if c == "O":
+            self.pos += 1
+            return f"*mut {self.read_type()}"
+
+        if c == "F":
+            self.pos += 1
+            prefix = ""
+
+            if self.eat("G"):
+                self.read_base62()
+
+            if self.eat("U"):
+                prefix += "unsafe "
+
+            if self.eat("K"):
+                abi = "C" if self.eat("C") else self.read_identifier()
+                prefix += f'extern "{abi}" '
+
+            params = []
+
+            while self.pos < self.n and not self.eat("E"):
+                params.append(self.read_type())
+
+            ret = self.read_type()
+            ret_str = "" if ret == "()" else f" -> {ret}"
+            return f"{prefix}fn({', '.join(params)}){ret_str}"
+
+        if c == "D":
+            self.pos += 1
+            traits = []
+
+            while self.pos < self.n and not self.eat("E"):
+                if self.eat("G"):
+                    self.read_base62()
+
+                traits.append(self.read_path())
+
+                while self.eat("p"):
+                    self.read_identifier()
+                    self.read_type()
+
+            lt = self.read_lifetime()
+            return f"dyn {' + '.join(traits)}{' + ' + lt if lt else ''}"
+
+        if c == "B":
+            self.pos += 1
+            ref = self.read_backref()
+            saved = self.pos
+
+            try:
+                self.pos = ref
+                return self.read_type()
+            finally:
+                self.pos = saved
+
+        return self.read_path()
+
+    def demangle(self) -> str:
+        return self.read_path()
+
+
+def demangle(name: str) -> str:
+    if name.startswith("_R"):
+        try:
+            return RustV0Demangler(name[2:]).demangle()
+        except Exception:
+            return name
+
+    if name.startswith("__Z"):
+        payload = name[3:]
+    elif name.startswith("_Z"):
+        payload = name[2:]
     else:
-        raise ValueError()
-
-
-def demangle(name):
-    old_name = name
-
-    assert name[:2] == "_Z"
-    res = None
-
-    name = name[2:]
+        return name
 
     try:
-        res, name = _demangle(name)
+        return ItaniumDemangler(payload).demangle()
     except Exception:
-        return old_name
-
-    res = res.replace("$LT$", "<")
-    res = res.replace("$GT$", ">")
-    res = res.replace("$LP$", "(")
-    res = res.replace("$RP$", ")")
-    res = res.replace("$BP$", "*")
-    res = res.replace("$RF$", "&")
-    res = res.replace("$C$", ",")
-    res = res.replace("..", "::")
-
-    for i in range(0, 128):
-        res = res.replace(f"$u{hex(i)[2:].zfill(2)}$", chr(i))
-
-    return res
+        return name
 
 
 def read_bencode(buf, blob_mode=False):
@@ -3105,7 +3820,7 @@ class TreeOutputter(object):
         return cls(dick[key])
 
     def add_file(self, name: str, buf: Buf, block_size: int = 2**24):
-        name = name.replace("\x00", "_").replace("/", "_")
+        name = name.replace("\x00", "_")
         bname = name.encode("utf-8")
         if len(bname) > 100:
             raise ValueError(f"Name {name} is too long")
@@ -3159,7 +3874,7 @@ class TreeOutputter(object):
         hdr += b"00000000000\x00"
         hdr += b"00000000000\x00"
         hdr += b"        "
-        hdr += b"0"
+        hdr += b"5"
         hdr += bytes(100)
 
         hdr += b"ustar\x0000"

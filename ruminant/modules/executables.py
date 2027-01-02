@@ -6,48 +6,483 @@ import time
 
 @module.register
 class WasmModule(module.RuminantModule):
-    desc = "WASM module files."
+    desc = "WASM module files including a disassembler."
+
+    OPCODES = {
+        0x00: "unreachable",
+        0x01: "nop",
+        0x02: "block",
+        0x03: "loop",
+        0x04: "if",
+        0x05: "else",
+        0x0b: "end",
+        0x0c: "br",
+        0x0d: "br_if",
+        0x0e: "br_table",
+        0x0f: "return",
+        0x10: "call",
+        0x11: "call_indirect",
+        0x1a: "drop",
+        0x1b: "select",
+        0x1c: "select",
+        0x20: "local.get",
+        0x21: "local.set",
+        0x22: "local.tee",
+        0x23: "global.get",
+        0x24: "global.set",
+        0x25: "table.get",
+        0x26: "table.set",
+        0x28: "i32.load",
+        0x29: "i64.load",
+        0x2a: "f32.load",
+        0x2b: "f64.load",
+        0x2c: "i32.load8_s",
+        0x2d: "i32.load8_u",
+        0x2e: "i32.load16_s",
+        0x2f: "i32.load16_u",
+        0x30: "i64.load8_s",
+        0x31: "i64.load8_u",
+        0x32: "i64.load16_s",
+        0x33: "i64.load16_u",
+        0x34: "i64.load32_s",
+        0x35: "i64.load32_u",
+        0x36: "i32.store",
+        0x37: "i64.store",
+        0x38: "f32.store",
+        0x39: "f64.store",
+        0x3a: "i32.store8",
+        0x3b: "i32.store16",
+        0x3c: "i64.store8",
+        0x3d: "i64.store16",
+        0x3e: "i64.store32",
+        0x3f: "memory.size",
+        0x40: "memory.grow",
+        0x41: "i32.const",
+        0x42: "i64.const",
+        0x43: "f32.const",
+        0x44: "f64.const",
+        0x45: "i32.eqz",
+        0x46: "i32.eq",
+        0x47: "i32.ne",
+        0x48: "i32.lt_s",
+        0x49: "i32.lt_u",
+        0x4a: "i32.gt_s",
+        0x4b: "i32.gt_u",
+        0x4c: "i32.le_s",
+        0x4d: "i32.le_u",
+        0x4e: "i32.ge_s",
+        0x4f: "i32.ge_u",
+        0x50: "i64.eqz",
+        0x51: "i64.eq",
+        0x52: "i64.ne",
+        0x53: "i64.lt_s",
+        0x54: "i64.lt_u",
+        0x55: "i64.gt_s",
+        0x56: "i64.gt_u",
+        0x57: "i64.le_s",
+        0x58: "i64.le_u",
+        0x59: "i64.ge_s",
+        0x5a: "i64.ge_u",
+        0x5b: "f32.eq",
+        0x5c: "f32.ne",
+        0x5d: "f32.lt",
+        0x5e: "f32.gt",
+        0x5f: "f32.le",
+        0x60: "f32.ge",
+        0x61: "f64.eq",
+        0x62: "f64.ne",
+        0x63: "f64.lt",
+        0x64: "f64.gt",
+        0x65: "f64.le",
+        0x66: "f64.ge",
+        0x67: "i32.clz",
+        0x68: "i32.ctz",
+        0x69: "i32.popcnt",
+        0x6a: "i32.add",
+        0x6b: "i32.sub",
+        0x6c: "i32.mul",
+        0x6d: "i32.div_s",
+        0x6e: "i32.div_u",
+        0x6f: "i32.rem_s",
+        0x70: "i32.rem_u",
+        0x71: "i32.and",
+        0x72: "i32.or",
+        0x73: "i32.xor",
+        0x74: "i32.shl",
+        0x75: "i32.shr_s",
+        0x76: "i32.shr_u",
+        0x77: "i32.rotl",
+        0x78: "i32.rotr",
+        0x79: "i64.clz",
+        0x7a: "i64.ctz",
+        0x7b: "i64.popcnt",
+        0x7c: "i64.add",
+        0x7d: "i64.sub",
+        0x7e: "i64.mul",
+        0x7f: "i64.div_s",
+        0x80: "i64.div_u",
+        0x81: "i64.rem_s",
+        0x82: "i64.rem_u",
+        0x83: "i64.and",
+        0x84: "i64.or",
+        0x85: "i64.xor",
+        0x86: "i64.shl",
+        0x87: "i64.shr_s",
+        0x88: "i64.shr_u",
+        0x89: "i64.rotl",
+        0x8a: "i64.rotr",
+        0x8b: "f32.abs",
+        0x8c: "f32.neg",
+        0x8d: "f32.ceil",
+        0x8e: "f32.floor",
+        0x8f: "f32.trunc",
+        0x90: "f32.nearest",
+        0x91: "f32.sqrt",
+        0x92: "f32.add",
+        0x93: "f32.sub",
+        0x94: "f32.mul",
+        0x95: "f32.div",
+        0x96: "f32.min",
+        0x97: "f32.max",
+        0x98: "f32.copysign",
+        0x99: "f64.abs",
+        0x9a: "f64.neg",
+        0x9b: "f64.ceil",
+        0x9c: "f64.floor",
+        0x9d: "f64.trunc",
+        0x9e: "f64.nearest",
+        0x9f: "f64.sqrt",
+        0xa0: "f64.add",
+        0xa1: "f64.sub",
+        0xa2: "f64.mul",
+        0xa3: "f64.div",
+        0xa4: "f64.min",
+        0xa5: "f64.max",
+        0xa6: "f64.copysign",
+        0xa7: "i32.wrap_i64",
+        0xa8: "i32.trunc_f32_s",
+        0xa9: "i32.trunc_f32_u",
+        0xaa: "i32.trunc_f64_s",
+        0xab: "i32.trunc_f64_u",
+        0xac: "i64.extend_i32_s",
+        0xad: "i64.extend_i32_u",
+        0xae: "i64.trunc_f32_s",
+        0xaf: "i64.trunc_f32_u",
+        0xb0: "i64.trunc_f64_s",
+        0xb1: "i64.trunc_f64_u",
+        0xb2: "f32.convert_i32_s",
+        0xb3: "f32.convert_i32_u",
+        0xb4: "f32.convert_i64_s",
+        0xb5: "f32.convert_i64_u",
+        0xb6: "f32.demote_f64",
+        0xb7: "f64.convert_i32_s",
+        0xb8: "f64.convert_i32_u",
+        0xb9: "f64.convert_i64_s",
+        0xba: "f64.convert_i64_u",
+        0xbb: "f64.promote_f32",
+        0xbc: "i32.reinterpret_f32",
+        0xbd: "i64.reinterpret_f64",
+        0xbe: "f32.reinterpret_i32",
+        0xbf: "f64.reinterpret_i64",
+        0xc0: "i32.extend8_s",
+        0xc1: "i32.extend16_s",
+        0xc2: "i64.extend8_s",
+        0xc3: "i64.extend16_s",
+        0xc4: "i64.extend32_s",
+        0xd0: "ref.null",
+        0xd1: "ref.is_null",
+        0xd2: "ref.func",
+    }
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
         return buf.peek(4) == b"\x00asm"
 
-    def read_name(self):
+    def read_name(self) -> str:
         return self.buf.rs(self.buf.ruleb())
 
-    def read_element(self, short=False):
+    def read_sleb(self) -> int:
+        v = 0
+        shift = 0
+
+        while True:
+            c = self.buf.ru8()
+            v |= (c & 0x7f) << shift
+            shift += 7
+
+            if (c & 0x80) == 0:
+                if c & 0x40:
+                    v |= -(1 << shift)
+
+                return v
+
+    def read_valtype(self) -> str:
+        return utils.unraw(
+            self.buf.ru8(),
+            1,
+            {
+                0x7f: "i32",
+                0x7e: "i64",
+                0x7d: "f32",
+                0x7c: "f64",
+                0x7b: "v128",
+                0x70: "funcref",
+                0x6f: "externref",
+            },
+            True,
+        )
+
+    def read_limits(self) -> dict:
+        flags = self.buf.ru8()
+        limits = {"flags": flags, "min": self.buf.ruleb()}
+
+        if flags & 0x01:
+            limits["max"] = self.buf.ruleb()
+
+        if flags & 0x02:
+            limits["shared"] = True
+
+        if flags & 0x04:
+            limits["memory64"] = True
+
+        return limits
+
+    def read_expr(self) -> list[dict]:
+        ops = []
+
+        while self.buf.hasunit():
+            op = self.buf.ru8()
+
+            match op:
+                case 0x0b:
+                    break
+                case 0x41:
+                    ops.append({"op": "i32.const", "value": self.read_sleb()})
+                case 0x42:
+                    ops.append({"op": "i64.const", "value": self.read_sleb()})
+                case 0x43:
+                    ops.append({"op": "f32.const", "value": self.buf.rf32l()})
+                case 0x44:
+                    ops.append({"op": "f64.const", "value": self.buf.rf64l()})
+                case 0x23:
+                    ops.append({"op": "global.get", "index": self.buf.ruleb()})
+                case 0xd0:
+                    ops.append({"op": "ref.null", "type": self.read_valtype()})
+                case 0xd2:
+                    ops.append({"op": "ref.func", "index": self.buf.ruleb()})
+                case 0x6a | 0x6b | 0x6c | 0x7c | 0x7d | 0x7e:
+                    ops.append({
+                        "op": {
+                            0x6a: "i32.add",
+                            0x6b: "i32.sub",
+                            0x6c: "i32.mul",
+                            0x7c: "i64.add",
+                            0x7d: "i64.sub",
+                            0x7e: "i64.mul",
+                        }[op]
+                    })
+                case 0xfd:
+                    subop = self.buf.ruleb()
+                    if subop == 0x0c:
+                        ops.append({"op": "v128.const", "value": self.buf.rh(16)})
+                    else:
+                        ops.append({"op": f"simd (0x{hex(subop)[2:].zfill(2)})", "unknown": True})
+                        break
+                case _:
+                    ops.append({"op": f"unknown (0x{hex(op)[2:].zfill(2)})", "unknown": True})
+                    break
+
+        return ops
+
+    def read_name_map(self) -> dict[str, str]:
+        return {str(self.buf.ruleb()): self.read_name() for _ in range(0, self.buf.ruleb())}
+
+    def read_indirect_name_map(self) -> dict[str, dict[str, str]]:
+        return {str(self.buf.ruleb()): self.read_name_map() for _ in range(0, self.buf.ruleb())}
+
+    def read_element(self, short: bool = False) -> dict | str:
         typ = self.buf.ru8()
-        value = {}
+        value: dict = {}
 
         match typ:
-            case 0x2b:
+            case 0x2b | 0x2d | 0x3d:
+                prefix = {0x2b: "+", 0x2d: "-", 0x3d: "="}[typ]
+                name = self.read_name()
+
+                if short:
+                    return name if typ == 0x2b else prefix + name
+
                 value["type"] = "name"
-                value["name"] = self.read_name()
-
-                if short:
-                    value = value["name"]
+                value["prefix"] = prefix
+                value["name"] = name
             case 0x60:
+                param = self.read_list(short)
+                result = self.read_list(short)
+
+                if short:
+                    return "(" + ", ".join(param) + ") -> (" + ", ".join(result) + ")"
+
                 value["type"] = "func"
-                value["param"] = self.read_list(short)
-                value["result"] = self.read_list(short)
+                value["param"] = param
+                value["result"] = result
+            case 0x7b | 0x7c | 0x7d | 0x7e | 0x7f | 0x70 | 0x6f:
+                name = {
+                    0x7f: "i32",
+                    0x7e: "i64",
+                    0x7d: "f32",
+                    0x7c: "f64",
+                    0x7b: "v128",
+                    0x70: "funcref",
+                    0x6f: "externref",
+                }[typ]
 
                 if short:
-                    value = "(" + ", ".join(value["param"]) + ") -> (" + ", ".join(value["result"]) + ")"
-            case 0x7c | 0x7d | 0x7e | 0x7f:
+                    return name
+
                 value["type"] = "type"
-                value["name"] = {0x7c: "f64", 0x7d: "f32", 0x7e: "i64", 0x7f: "i32"}[typ]
-
-                if short:
-                    value = value["name"]
+                value["name"] = name
             case _:
                 raise ValueError(f"Unknown type {typ}")
 
         return value
 
-    def read_list(self, short=False):
-        count = self.buf.ruleb()
+    def read_list(self, short: bool = False) -> list:
+        return [self.read_element(short) for _ in range(0, self.buf.ruleb())]
 
-        return [self.read_element(short) for i in range(0, count)]
+    def disassemble(self) -> dict[int, str]:
+        code = {}
+        start = self.buf.tell()
+
+        while self.buf.hasunit():
+            pc = self.buf.tell() - start
+            op = self.buf.ru8()
+
+            if op == 0xfc:
+                subop = self.buf.ruleb()
+                name = utils.unraw(
+                    subop,
+                    1,
+                    {
+                        0: "i32.trunc_sat_f32_s",
+                        1: "i32.trunc_sat_f32_u",
+                        2: "i32.trunc_sat_f64_s",
+                        3: "i32.trunc_sat_f64_u",
+                        4: "i64.trunc_sat_f32_s",
+                        5: "i64.trunc_sat_f32_u",
+                        6: "i64.trunc_sat_f64_s",
+                        7: "i64.trunc_sat_f64_u",
+                        8: "memory.init",
+                        9: "data.drop",
+                        10: "memory.copy",
+                        11: "memory.fill",
+                        12: "table.init",
+                        13: "elem.drop",
+                        14: "table.copy",
+                        15: "table.grow",
+                        16: "table.size",
+                        17: "table.fill",
+                    },
+                    True,
+                )
+
+                match subop:
+                    case 8 | 10 | 12 | 14:
+                        name += f" {self.buf.ruleb()}, {self.buf.ruleb()}"
+                    case 9 | 11 | 13 | 15 | 16 | 17:
+                        name += f" {self.buf.ruleb()}"
+                    case 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7:
+                        pass
+                    case _:
+                        code[pc] = name
+                        break
+
+                code[pc] = name
+                continue
+
+            if op == 0xfd:
+                subop = self.buf.ruleb()
+
+                if subop == 0x0c:
+                    code[pc] = f"v128.const {self.buf.rh(16)}"
+                else:
+                    code[pc] = f"simd (0x{hex(subop)[2:].zfill(2)})"
+                    break
+
+                continue
+
+            if op not in self.OPCODES:
+                code[pc] = f"unknown (0x{hex(op)[2:].zfill(2)})"
+                break
+
+            mnemonic = self.OPCODES[op]
+            args: list[str] = []
+
+            match op:
+                case 0x02 | 0x03 | 0x04:
+                    bt = self.buf.pu8()
+
+                    if bt == 0x40:
+                        self.buf.skip(1)
+                        args.append("empty")
+                    elif bt in (0x7f, 0x7e, 0x7d, 0x7c, 0x7b, 0x70, 0x6f):
+                        args.append(self.read_valtype())
+                    else:
+                        args.append(f"type {self.read_sleb()}")
+                case 0x0c | 0x0d | 0x10 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x3f | 0x40 | 0xd2:
+                    args.append(str(self.buf.ruleb()))
+                case 0x0e:
+                    labels = [self.buf.ruleb() for _ in range(0, self.buf.ruleb())]
+                    args.append(str(labels))
+                    args.append(str(self.buf.ruleb()))
+                case 0x11:
+                    args.append(str(self.buf.ruleb()))
+                    args.append(str(self.buf.ruleb()))
+                case 0x1c:
+                    args.append(str([self.read_valtype() for _ in range(0, self.buf.ruleb())]))
+                case (
+                    0x28
+                    | 0x29
+                    | 0x2a
+                    | 0x2b
+                    | 0x2c
+                    | 0x2d
+                    | 0x2e
+                    | 0x2f
+                    | 0x30
+                    | 0x31
+                    | 0x32
+                    | 0x33
+                    | 0x34
+                    | 0x35
+                    | 0x36
+                    | 0x37
+                    | 0x38
+                    | 0x39
+                    | 0x3a
+                    | 0x3b
+                    | 0x3c
+                    | 0x3d
+                    | 0x3e
+                ):
+                    args.append(f"align={self.buf.ruleb()}")
+                    args.append(f"offset={self.buf.ruleb()}")
+                case 0x41 | 0x42:
+                    args.append(str(self.read_sleb()))
+                case 0x43:
+                    args.append(str(self.buf.rf32l()))
+                case 0x44:
+                    args.append(str(self.buf.rf64l()))
+                case 0xd0:
+                    args.append(self.read_valtype())
+
+            line = mnemonic + (" " + ", ".join(args) if args else "")
+
+            if module.debug:
+                print("   ", line)
+
+            code[pc] = line
+
+        return code
 
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
@@ -86,6 +521,49 @@ class WasmModule(module.RuminantModule):
                                 for j in range(0, self.buf.ruleb()):
                                     key2 = self.read_name()
                                     section["data"]["fields"][key][key2] = self.read_name()
+                        case "name":
+                            section["data"]["subsections"] = []
+
+                            while self.buf.hasunit():
+                                subsection: dict = {}
+                                sub_id = self.buf.ru8()
+
+                                self.buf.pasunit(self.buf.ruleb())
+
+                                subsection["id"] = sub_id
+                                subsection["type"] = utils.unraw(
+                                    sub_id,
+                                    1,
+                                    {
+                                        0: "module",
+                                        1: "function",
+                                        2: "local",
+                                        3: "label",
+                                        4: "type",
+                                        5: "table",
+                                        6: "memory",
+                                        7: "global",
+                                        8: "element",
+                                        9: "data",
+                                        10: "field",
+                                        11: "tag",
+                                    },
+                                    True,
+                                )
+
+                                match sub_id:
+                                    case 0:
+                                        subsection["name"] = self.read_name()
+                                    case 1 | 4 | 5 | 6 | 7 | 8 | 9 | 11:
+                                        subsection["names"] = self.read_name_map()
+                                    case 2 | 3 | 10:
+                                        subsection["names"] = self.read_indirect_name_map()
+                                    case _:
+                                        subsection["unknown"] = True
+
+                                self.buf.sapunit()
+
+                                section["data"]["subsections"].append(subsection)
                         case "linking":
                             section["data"]["version"] = self.buf.ruleb()
 
@@ -94,21 +572,112 @@ class WasmModule(module.RuminantModule):
                                     section["data"]["subsections"] = []
 
                                     while self.buf.hasunit():
-                                        subsection: dict = {}
+                                        subsection = {}
                                         typ2 = self.buf.ru8()
 
-                                        self.buf.pushunit()
-                                        self.buf.setunit(self.buf.ruleb())
+                                        self.buf.pasunit(self.buf.ruleb())
 
                                         match typ2:
+                                            case 0x05:
+                                                subsection["type"] = "WASM_SEGMENT_INFO"
+                                                subsection["segments"] = [
+                                                    {
+                                                        "name": self.read_name(),
+                                                        "alignment": self.buf.ruleb(),
+                                                        "flags": self.buf.ruleb(),
+                                                    }
+                                                    for _ in range(0, self.buf.ruleb())
+                                                ]
+                                            case 0x06:
+                                                subsection["type"] = "WASM_INIT_FUNCS"
+                                                subsection["functions"] = [
+                                                    {
+                                                        "priority": self.buf.ruleb(),
+                                                        "symbol_index": self.buf.ruleb(),
+                                                    }
+                                                    for _ in range(0, self.buf.ruleb())
+                                                ]
+                                            case 0x07:
+                                                subsection["type"] = "WASM_COMDAT_INFO"
+                                                subsection["comdats"] = [
+                                                    {
+                                                        "name": self.read_name(),
+                                                        "flags": self.buf.ruleb(),
+                                                        "symbols": [
+                                                            {
+                                                                "kind": utils.unraw(
+                                                                    self.buf.ru8(),
+                                                                    1,
+                                                                    {0: "DATA", 1: "FUNCTION", 2: "GLOBAL", 3: "SECTION"},
+                                                                    True,
+                                                                ),
+                                                                "index": self.buf.ruleb(),
+                                                            }
+                                                            for _ in range(0, self.buf.ruleb())
+                                                        ],
+                                                    }
+                                                    for _ in range(0, self.buf.ruleb())
+                                                ]
                                             case 0x08:
                                                 subsection["type"] = "WASM_SYMBOL_TABLE"
+                                                subsection["symbols"] = []
+
+                                                for _ in range(0, self.buf.ruleb()):
+                                                    kind = self.buf.ru8()
+                                                    flags = self.buf.ruleb()
+                                                    sym = {
+                                                        "kind": utils.unraw(
+                                                            kind,
+                                                            1,
+                                                            {
+                                                                0: "SYMTAB_FUNCTION",
+                                                                1: "SYMTAB_DATA",
+                                                                2: "SYMTAB_GLOBAL",
+                                                                3: "SYMTAB_SECTION",
+                                                                4: "SYMTAB_EVENT",
+                                                                5: "SYMTAB_TABLE",
+                                                            },
+                                                            True,
+                                                        ),
+                                                        "flags": utils.unpack_flags(
+                                                            flags,
+                                                            (
+                                                                (0, "WASM_SYM_BINDING_WEAK"),
+                                                                (1, "WASM_SYM_BINDING_LOCAL"),
+                                                                (2, "WASM_SYM_VISIBILITY_HIDDEN"),
+                                                                (3, "WASM_SYM_UNDEFINED"),
+                                                                (4, "WASM_SYM_EXPORTED"),
+                                                                (5, "WASM_SYM_EXPLICIT_NAME"),
+                                                                (6, "WASM_SYM_NO_STRIP"),
+                                                                (7, "WASM_SYM_TLS"),
+                                                            ),
+                                                        ),
+                                                    }
+
+                                                    is_undefined = bool(flags & 0x10) is False and bool(flags & 0x08)
+                                                    is_explicit = bool(flags & 0x20)
+
+                                                    if kind in (0, 2, 4, 5):
+                                                        sym["index"] = self.buf.ruleb()
+
+                                                        if not is_undefined or is_explicit:
+                                                            sym["name"] = self.read_name()
+                                                    elif kind == 1:
+                                                        sym["name"] = self.read_name()
+
+                                                        if not is_undefined:
+                                                            sym["index"] = self.buf.ruleb()
+                                                            sym["offset"] = self.buf.ruleb()
+                                                            sym["size"] = self.buf.ruleb()
+                                                    elif kind == 3:
+                                                        sym["section"] = self.buf.ruleb()
+
+                                                    subsection["symbols"].append(sym)
                                             case _:
                                                 subsection["type"] = f"UNKNOWN (0x{hex(typ2)[2:].zfill(2)})"
                                                 subsection["unknown"] = True
 
-                                        self.buf.skipunit()
-                                        self.buf.popunit()
+                                        self.buf.sapunit()
 
                                         section["data"]["subsections"].append(subsection)
 
@@ -120,7 +689,7 @@ class WasmModule(module.RuminantModule):
                                 section["data"]["strings"].append(self.buf.rzs())
 
                             for i in range(0, len(section["data"]["strings"])):
-                                if section["data"]["strings"][i].startswith("_Z"):
+                                if section["data"]["strings"][i].startswith(("_Z", "_R", "__Z")):
                                     section["data"]["strings"][i] = {
                                         "raw": section["data"]["strings"][i],
                                         "demangled": utils.demangle(section["data"]["strings"][i]),
@@ -131,6 +700,189 @@ class WasmModule(module.RuminantModule):
                 case 0x01:
                     section["id"] = "Type"
                     section["data"]["types"] = self.read_list(True)
+                case 0x02:
+                    section["id"] = "Import"
+                    section["data"]["imports"] = []
+
+                    for _ in range(0, self.buf.ruleb()):
+                        imp: dict = {
+                            "module": self.read_name(),
+                            "name": self.read_name(),
+                        }
+                        kind = self.buf.ru8()
+                        imp["kind"] = utils.unraw(
+                            kind,
+                            1,
+                            {0: "func", 1: "table", 2: "memory", 3: "global", 4: "tag"},
+                            True,
+                        )
+
+                        match kind:
+                            case 0x00:
+                                imp["type_index"] = self.buf.ruleb()
+                            case 0x01:
+                                imp["elem_type"] = self.read_valtype()
+                                imp["limits"] = self.read_limits()
+                            case 0x02:
+                                imp["limits"] = self.read_limits()
+                            case 0x03:
+                                imp["val_type"] = self.read_valtype()
+                                imp["mutable"] = bool(self.buf.ru8())
+                            case 0x04:
+                                imp["attribute"] = self.buf.ru8()
+                                imp["type_index"] = self.buf.ruleb()
+                            case _:
+                                imp["unknown"] = True
+                                section["data"]["imports"].append(imp)
+                                break
+
+                        section["data"]["imports"].append(imp)
+                case 0x03:
+                    section["id"] = "Function"
+                    section["data"]["functions"] = [self.buf.ruleb() for _ in range(0, self.buf.ruleb())]
+                case 0x04:
+                    section["id"] = "Table"
+                    section["data"]["tables"] = [
+                        {"type": self.read_valtype(), "limits": self.read_limits()} for _ in range(0, self.buf.ruleb())
+                    ]
+                case 0x05:
+                    section["id"] = "Memory"
+                    section["data"]["memories"] = [self.read_limits() for _ in range(0, self.buf.ruleb())]
+                case 0x06:
+                    section["id"] = "Global"
+                    section["data"]["globals"] = [
+                        {
+                            "type": self.read_valtype(),
+                            "mutable": bool(self.buf.ru8()),
+                            "init": self.read_expr(),
+                        }
+                        for _ in range(0, self.buf.ruleb())
+                    ]
+                case 0x07:
+                    section["id"] = "Export"
+                    section["data"]["exports"] = [
+                        {
+                            "name": self.read_name(),
+                            "kind": utils.unraw(
+                                self.buf.ru8(),
+                                1,
+                                {0: "func", 1: "table", 2: "memory", 3: "global", 4: "tag"},
+                                True,
+                            ),
+                            "index": self.buf.ruleb(),
+                        }
+                        for _ in range(0, self.buf.ruleb())
+                    ]
+                case 0x08:
+                    section["id"] = "Start"
+                    section["data"]["function"] = self.buf.ruleb()
+                case 0x09:
+                    section["id"] = "Element"
+                    section["data"]["elements"] = []
+
+                    for _ in range(0, self.buf.ruleb()):
+                        flags = self.buf.ruleb()
+                        elem = {"flags": flags}
+
+                        match flags:
+                            case 0:
+                                elem["mode"] = "active"
+                                elem["table_index"] = 0
+                                elem["offset"] = self.read_expr()
+                                elem["funcs"] = [self.buf.ruleb() for _ in range(0, self.buf.ruleb())]
+                            case 1:
+                                elem["mode"] = "passive"
+                                elem["kind"] = utils.unraw(self.buf.ru8(), 1, {0: "funcref"}, True)
+                                elem["funcs"] = [self.buf.ruleb() for _ in range(0, self.buf.ruleb())]
+                            case 2:
+                                elem["mode"] = "active"
+                                elem["table_index"] = self.buf.ruleb()
+                                elem["offset"] = self.read_expr()
+                                elem["kind"] = utils.unraw(self.buf.ru8(), 1, {0: "funcref"}, True)
+                                elem["funcs"] = [self.buf.ruleb() for _ in range(0, self.buf.ruleb())]
+                            case 3:
+                                elem["mode"] = "declarative"
+                                elem["kind"] = utils.unraw(self.buf.ru8(), 1, {0: "funcref"}, True)
+                                elem["funcs"] = [self.buf.ruleb() for _ in range(0, self.buf.ruleb())]
+                            case 4:
+                                elem["mode"] = "active"
+                                elem["table_index"] = 0
+                                elem["offset"] = self.read_expr()
+                                elem["init"] = [self.read_expr() for _ in range(0, self.buf.ruleb())]
+                            case 5:
+                                elem["mode"] = "passive"
+                                elem["type"] = self.read_valtype()
+                                elem["init"] = [self.read_expr() for _ in range(0, self.buf.ruleb())]
+                            case 6:
+                                elem["mode"] = "active"
+                                elem["table_index"] = self.buf.ruleb()
+                                elem["offset"] = self.read_expr()
+                                elem["type"] = self.read_valtype()
+                                elem["init"] = [self.read_expr() for _ in range(0, self.buf.ruleb())]
+                            case 7:
+                                elem["mode"] = "declarative"
+                                elem["type"] = self.read_valtype()
+                                elem["init"] = [self.read_expr() for _ in range(0, self.buf.ruleb())]
+                            case _:
+                                elem["unknown"] = True
+                                section["data"]["elements"].append(elem)
+                                break
+
+                        section["data"]["elements"].append(elem)
+                case 0x0a:
+                    section["id"] = "Code"
+                    section["data"]["bodies"] = []
+
+                    for _ in range(0, self.buf.ruleb()):
+                        body_size = self.buf.ruleb()
+                        self.buf.pasunit(body_size)
+
+                        section["data"]["bodies"].append({
+                            "size": body_size,
+                            "locals": [
+                                {"count": self.buf.ruleb(), "type": self.read_valtype()} for _ in range(0, self.buf.ruleb())
+                            ],
+                            "code_length": self.buf.unit,
+                            "code": self.disassemble(),
+                        })
+
+                        self.buf.sapunit()
+                case 0x0b:
+                    section["id"] = "Data"
+                    section["data"]["segments"] = []
+
+                    for _ in range(0, self.buf.ruleb()):
+                        flags = self.buf.ruleb()
+                        seg = {"flags": flags}
+
+                        match flags:
+                            case 0:
+                                seg["mode"] = "active"
+                                seg["memory_index"] = 0
+                                seg["offset"] = self.read_expr()
+                            case 1:
+                                seg["mode"] = "passive"
+                            case 2:
+                                seg["mode"] = "active"
+                                seg["memory_index"] = self.buf.ruleb()
+                                seg["offset"] = self.read_expr()
+                            case _:
+                                seg["unknown"] = True
+                                section["data"]["segments"].append(seg)
+                                break
+
+                        seg["size"] = self.buf.ruleb()
+                        self.buf.skip(seg["size"])
+
+                        section["data"]["segments"].append(seg)
+                case 0x0c:
+                    section["id"] = "DataCount"
+                    section["data"]["count"] = self.buf.ruleb()
+                case 0x0d:
+                    section["id"] = "Tag"
+                    section["data"]["tags"] = [
+                        {"attribute": self.buf.ru8(), "type_index": self.buf.ruleb()} for _ in range(0, self.buf.ruleb())
+                    ]
                 case _:
                     section["id"] = f"Unknown (0x{hex(section_id)[2:].zfill(2)})"
                     section["unknown"] = True
@@ -634,7 +1386,7 @@ class ElfModule(module.RuminantModule):
                             self.namebuf.seek(sym["name"]["index"])
                             sym["name"]["string"] = self.namebuf.rzs()
 
-                            if sym["name"]["string"].startswith("_Z"):
+                            if sym["name"]["string"].startswith(("_Z", "_R", "__Z")):
                                 try:
                                     sym["name"]["demangled"] = utils.demangle(sym["name"]["string"])
                                 except Exception:
@@ -1593,8 +2345,132 @@ class SpirVModule(module.RuminantModule):
                 (17, "NoAliasINTELMask"),
             ),
         )
+        names = val["names"]
+        if "Aligned" in names and self.buf.hasunit():
+            val["alignment"] = self.read()
+        if "MakePointerAvailable" in names and self.buf.hasunit():
+            val["make-pointer-available-scope-id"] = self.read()
+        if "MakePointerVisible" in names and self.buf.hasunit():
+            val["make-pointer-visible-scope-id"] = self.read()
+        if self.buf.hasunit():
+            val["extra"] = self.read_rest()
 
         return val
+
+    def read_image_operands(self):
+        val = utils.unpack_flags(
+            self.read(),
+            (
+                (0, "Bias"),
+                (1, "Lod"),
+                (2, "Grad"),
+                (3, "ConstOffset"),
+                (4, "Offset"),
+                (5, "ConstOffsets"),
+                (6, "Sample"),
+                (7, "MinLod"),
+                (8, "MakeTexelAvailable"),
+                (9, "MakeTexelVisible"),
+                (10, "NonPrivateTexel"),
+                (11, "VolatileTexel"),
+                (12, "SignExtend"),
+                (13, "ZeroExtend"),
+            ),
+        )
+        names = val["names"]
+        if "Bias" in names and self.buf.hasunit():
+            val["bias-id"] = self.read()
+        if "Lod" in names and self.buf.hasunit():
+            val["lod-id"] = self.read()
+        if "Grad" in names and self.buf.hasunit():
+            val["dx-id"] = self.read()
+            if self.buf.hasunit():
+                val["dy-id"] = self.read()
+        if "ConstOffset" in names and self.buf.hasunit():
+            val["const-offset-id"] = self.read()
+        if "Offset" in names and self.buf.hasunit():
+            val["offset-id"] = self.read()
+        if "ConstOffsets" in names and self.buf.hasunit():
+            val["const-offsets-id"] = self.read()
+        if "Sample" in names and self.buf.hasunit():
+            val["sample-id"] = self.read()
+        if "MinLod" in names and self.buf.hasunit():
+            val["min-lod-id"] = self.read()
+        if "MakeTexelAvailable" in names and self.buf.hasunit():
+            val["make-texel-available-scope-id"] = self.read()
+        if "MakeTexelVisible" in names and self.buf.hasunit():
+            val["make-texel-visible-scope-id"] = self.read()
+        if self.buf.hasunit():
+            val["extra"] = self.read_rest()
+
+        return val
+
+    def read_storage_class(self):
+        return utils.unraw(self.read(), 4, constants.SPIRV_STORAGE_CLASSES, True)
+
+    def read_decoration(self, args: dict):
+        args["decoration"] = utils.unraw(self.read(), 4, constants.SPIRV_DECORATIONS, True)
+        match args["decoration"]:
+            case "BuiltIn" if self.buf.hasunit():
+                args["built-in"] = utils.unraw(self.read(), 4, constants.SPIRV_BUILTINS, True)
+            case (
+                "SpecId"
+                | "ArrayStride"
+                | "MatrixStride"
+                | "Stream"
+                | "Location"
+                | "Component"
+                | "Index"
+                | "Binding"
+                | "DescriptorSet"
+                | "Offset"
+                | "XfbBuffer"
+                | "XfbStride"
+                | "InputAttachmentIndex"
+                | "Alignment"
+                | "MaxByteOffset"
+                | "AlignmentId"
+                | "MaxByteOffsetId"
+            ) if self.buf.hasunit():
+                args["value"] = self.read()
+            case "FPFastMathMode" if self.buf.hasunit():
+                args["flags"] = utils.unpack_flags(
+                    self.read(),
+                    (
+                        (0, "NotNaN"),
+                        (1, "NotInf"),
+                        (2, "NSZ"),
+                        (3, "AllowRecip"),
+                        (4, "Fast"),
+                    ),
+                )
+            case "FPRoundingMode" if self.buf.hasunit():
+                args["mode"] = utils.unraw(self.read(), 4, {0: "RTE", 1: "RTZ", 2: "RTP", 3: "RTN"}, True)
+            case "FuncParamAttr" if self.buf.hasunit():
+                args["attr"] = utils.unraw(
+                    self.read(),
+                    4,
+                    {
+                        0: "Zext",
+                        1: "Sext",
+                        2: "ByVal",
+                        3: "Sret",
+                        4: "NoAlias",
+                        5: "NoCapture",
+                        6: "NoWrite",
+                        7: "NoReadWrite",
+                    },
+                    True,
+                )
+            case "LinkageAttributes" if self.buf.hasunit():
+                args["name"] = self.read_string()
+                if self.buf.hasunit():
+                    args["linkage-type"] = utils.unraw(self.read(), 4, {0: "Export", 1: "Import"}, True)
+            case "HlslSemanticGOOGLE" if self.buf.hasunit():
+                args["semantic"] = self.read_string()
+            case _:
+                if self.buf.hasunit():
+                    args["operands"] = self.read_rest()
 
     def chew(self) -> ruminant_types.JSON:
         meta: dict = {}
@@ -1675,15 +2551,24 @@ class SpirVModule(module.RuminantModule):
 
             self.buf.pasunit((inst["length"] - 1) * 4)
 
-            inst["arguments"] = {}
+            args: dict = {}
+            inst["arguments"] = args
             match inst["opcode"]:
+                case "Nop" | "NoLine" | "Unreachable" | "Kill" | "Return" | "FunctionEnd" | "EmitVertex" | "EndPrimitive":
+                    pass
                 case "Capability":
-                    inst["arguments"]["capability"] = utils.unraw(self.read(), 4, constants.SPIRV_CAPABILITIES, True)
+                    args["capability"] = utils.unraw(self.read(), 4, constants.SPIRV_CAPABILITIES, True)
                 case "ExtInstImport":
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["name"] = self.read_string()
+                    args["result-id"] = self.read()
+                    args["name"] = self.read_string()
+                case "ExtInst":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["set-id"] = self.read()
+                    args["instruction"] = self.read()
+                    args["operand-ids"] = self.read_rest()
                 case "MemoryModel":
-                    inst["arguments"]["addressing-model"] = utils.unraw(
+                    args["addressing-model"] = utils.unraw(
                         self.read(),
                         4,
                         {
@@ -1695,7 +2580,7 @@ class SpirVModule(module.RuminantModule):
                         True,
                     )
 
-                    inst["arguments"]["memory-model"] = utils.unraw(
+                    args["memory-model"] = utils.unraw(
                         self.read(),
                         4,
                         {
@@ -1707,7 +2592,7 @@ class SpirVModule(module.RuminantModule):
                         True,
                     )
                 case "EntryPoint":
-                    inst["arguments"]["execution-model"] = utils.unraw(
+                    args["execution-model"] = utils.unraw(
                         self.read(),
                         4,
                         {
@@ -1731,15 +2616,15 @@ class SpirVModule(module.RuminantModule):
                         },
                         True,
                     )
-                    inst["arguments"]["entry-point-id"] = self.read()
-                    inst["arguments"]["name"] = self.read_string()
-                    inst["arguments"]["interface-ids"] = self.read_rest()
-                case "ExecutionMode":
-                    inst["arguments"]["entry-point-id"] = self.read()
-                    inst["arguments"]["execution-mode"] = utils.unraw(self.read(), 4, constants.SPIRV_EXECUTION_MODES, True)
-                    inst["arguments"]["operands"] = self.read_rest()
+                    args["entry-point-id"] = self.read()
+                    args["name"] = self.read_string()
+                    args["interface-ids"] = self.read_rest()
+                case "ExecutionMode" | "ExecutionModeId":
+                    args["entry-point-id"] = self.read()
+                    args["execution-mode"] = utils.unraw(self.read(), 4, constants.SPIRV_EXECUTION_MODES, True)
+                    args["operands"] = self.read_rest()
                 case "Source":
-                    inst["arguments"]["source-language"] = utils.unraw(
+                    args["source-language"] = utils.unraw(
                         self.read(),
                         4,
                         {
@@ -1760,48 +2645,170 @@ class SpirVModule(module.RuminantModule):
                         },
                         True,
                     )
-                    inst["arguments"]["version"] = self.read()
+                    args["version"] = self.read()
                     if self.buf.hasunit():
-                        inst["arguments"]["file-id"] = self.read()
+                        args["file-id"] = self.read()
                     if self.buf.hasunit():
-                        inst["arguments"]["source"] = self.read_string()
+                        args["source"] = self.read_string()
+                case "SourceContinued" | "ModuleProcessed":
+                    args["string"] = self.read_string()
+                case "SourceExtension" | "Extension":
+                    args["name"] = self.read_string()
                 case "Name":
-                    inst["arguments"]["target-id"] = self.read()
-                    inst["arguments"]["name"] = self.read_string()
-                case "Decorate":
-                    inst["arguments"]["target-id"] = self.read()
-                    inst["arguments"]["decoration"] = utils.unraw(self.read(), 4, constants.SPIRV_DECORATIONS, True)
-
-                    match inst["arguments"]["decoration"]:
-                        case _:
-                            inst["arguments"]["operands"] = self.read_rest()
-                case "TypeVoid":
-                    inst["arguments"]["result-id"] = self.read()
-                case "TypeFunction":
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["return-type-id"] = self.read()
-                    inst["arguments"]["parameter-type-ids"] = self.read_rest()
-                case "TypeVector":
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["component-type-id"] = self.read()
-                    inst["arguments"]["component-count"] = self.read()
-                case "TypePointer":
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["storage-class"] = utils.unraw(self.read(), 4, constants.SPIRV_STORAGE_CLASSES, True)
-                    inst["arguments"]["type-id"] = self.read()
+                    args["target-id"] = self.read()
+                    args["name"] = self.read_string()
+                case "MemberName":
+                    args["type-id"] = self.read()
+                    args["member"] = self.read()
+                    args["name"] = self.read_string()
+                case "String":
+                    args["result-id"] = self.read()
+                    args["string"] = self.read_string()
+                case "Line":
+                    args["file-id"] = self.read()
+                    args["line"] = self.read()
+                    args["column"] = self.read()
+                case "Decorate" | "DecorateId":
+                    args["target-id"] = self.read()
+                    self.read_decoration(args)
+                case "MemberDecorate":
+                    args["struct-type-id"] = self.read()
+                    args["member"] = self.read()
+                    self.read_decoration(args)
+                case "DecorationGroup":
+                    args["result-id"] = self.read()
+                case "GroupDecorate":
+                    args["decoration-group-id"] = self.read()
+                    args["target-ids"] = self.read_rest()
+                case "GroupMemberDecorate":
+                    args["decoration-group-id"] = self.read()
+                    targets = []
+                    while self.buf.hasunit():
+                        struct_id = self.read()
+                        member = self.read() if self.buf.hasunit() else None
+                        targets.append({"target-id": struct_id, "member": member})
+                    args["targets"] = targets
+                case "DecorateStringGOOGLE":
+                    args["target-id"] = self.read()
+                    self.read_decoration(args)
+                case "MemberDecorateStringGOOGLE":
+                    args["struct-type-id"] = self.read()
+                    args["member"] = self.read()
+                    self.read_decoration(args)
+                case (
+                    "TypeVoid"
+                    | "TypeBool"
+                    | "TypeSampler"
+                    | "TypeEvent"
+                    | "TypeDeviceEvent"
+                    | "TypeReserveId"
+                    | "TypeQueue"
+                    | "TypeNamedBarrier"
+                ):
+                    args["result-id"] = self.read()
+                case "TypeInt":
+                    args["result-id"] = self.read()
+                    args["width"] = self.read()
+                    args["signedness"] = self.read()
                 case "TypeFloat":
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["width"] = self.read()
-                case "Variable":
-                    inst["arguments"]["result-type-id"] = self.read()
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["storage-class"] = utils.unraw(self.read(), 4, constants.SPIRV_STORAGE_CLASSES, True)
+                    args["result-id"] = self.read()
+                    args["width"] = self.read()
+                case "TypeVector":
+                    args["result-id"] = self.read()
+                    args["component-type-id"] = self.read()
+                    args["component-count"] = self.read()
+                case "TypeMatrix":
+                    args["result-id"] = self.read()
+                    args["column-type-id"] = self.read()
+                    args["column-count"] = self.read()
+                case "TypeImage":
+                    args["result-id"] = self.read()
+                    args["sampled-type-id"] = self.read()
+                    args["dim"] = utils.unraw(self.read(), 4, constants.SPIRV_DIMS, True)
+                    args["depth"] = self.read()
+                    args["arrayed"] = self.read()
+                    args["ms"] = self.read()
+                    args["sampled"] = self.read()
+                    args["image-format"] = utils.unraw(self.read(), 4, constants.SPIRV_IMAGE_FORMATS, True)
                     if self.buf.hasunit():
-                        inst["arguments"]["initializer-id"] = self.read()
+                        args["access-qualifier"] = utils.unraw(
+                            self.read(),
+                            4,
+                            {0: "ReadOnly", 1: "WriteOnly", 2: "ReadWrite"},
+                            True,
+                        )
+                case "TypeSampledImage":
+                    args["result-id"] = self.read()
+                    args["image-type-id"] = self.read()
+                case "TypeArray":
+                    args["result-id"] = self.read()
+                    args["element-type-id"] = self.read()
+                    args["length-id"] = self.read()
+                case "TypeRuntimeArray":
+                    args["result-id"] = self.read()
+                    args["element-type-id"] = self.read()
+                case "TypeStruct":
+                    args["result-id"] = self.read()
+                    args["member-type-ids"] = self.read_rest()
+                case "TypeOpaque":
+                    args["result-id"] = self.read()
+                    args["name"] = self.read_string()
+                case "TypePointer":
+                    args["result-id"] = self.read()
+                    args["storage-class"] = self.read_storage_class()
+                    args["type-id"] = self.read()
+                case "TypeForwardPointer":
+                    args["pointer-type-id"] = self.read()
+                    args["storage-class"] = self.read_storage_class()
+                case "TypeFunction":
+                    args["result-id"] = self.read()
+                    args["return-type-id"] = self.read()
+                    args["parameter-type-ids"] = self.read_rest()
+                case "TypePipe":
+                    args["result-id"] = self.read()
+                    args["qualifier"] = utils.unraw(
+                        self.read(),
+                        4,
+                        {0: "ReadOnly", 1: "WriteOnly", 2: "ReadWrite"},
+                        True,
+                    )
+                case "Undef" | "ConstantTrue" | "ConstantFalse" | "ConstantNull" | "SpecConstantTrue" | "SpecConstantFalse":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                case "Constant" | "SpecConstant":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["value"] = self.read_rest()
+                case "ConstantComposite" | "SpecConstantComposite":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["constituent-ids"] = self.read_rest()
+                case "ConstantSampler":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["addressing-mode"] = utils.unraw(
+                        self.read(),
+                        4,
+                        {0: "None", 1: "ClampToEdge", 2: "Clamp", 3: "Repeat", 4: "RepeatMirrored"},
+                        True,
+                    )
+                    args["param"] = self.read()
+                    args["filter-mode"] = utils.unraw(self.read(), 4, {0: "Nearest", 1: "Linear"}, True)
+                case "SpecConstantOp":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["opcode"] = utils.unraw(self.read(), 4, constants.SPIRV_OPCODES, True)
+                    args["operands"] = self.read_rest()
+                case "Variable":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["storage-class"] = self.read_storage_class()
+                    if self.buf.hasunit():
+                        args["initializer-id"] = self.read()
                 case "Function":
-                    inst["arguments"]["result-type-id"] = self.read()
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["function-control"] = utils.unpack_flags(
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["function-control"] = utils.unpack_flags(
                         self.read(),
                         (
                             (0, "Inline"),
@@ -1811,25 +2818,392 @@ class SpirVModule(module.RuminantModule):
                             (16, "OptNoneExt"),
                         ),
                     )
-
-                    inst["arguments"]["function-type-id"] = self.read()
-                case "Label":
-                    inst["arguments"]["result-id"] = self.read()
+                    args["function-type-id"] = self.read()
+                case "FunctionParameter":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                case "FunctionCall":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["function-id"] = self.read()
+                    args["argument-ids"] = self.read_rest()
                 case "Load":
-                    inst["arguments"]["result-type-id"] = self.read()
-                    inst["arguments"]["result-id"] = self.read()
-                    inst["arguments"]["pointer-id"] = self.read()
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["pointer-id"] = self.read()
                     if self.buf.hasunit():
-                        inst["arguments"]["memory-operands"] = self.read_memory_operands()
+                        args["memory-operands"] = self.read_memory_operands()
                 case "Store":
-                    inst["arguments"]["pointer-id"] = self.read()
-                    inst["arguments"]["object-id"] = self.read()
+                    args["pointer-id"] = self.read()
+                    args["object-id"] = self.read()
                     if self.buf.hasunit():
-                        inst["arguments"]["memory-operands"] = self.read_memory_operands()
-                case "Return" | "FunctionEnd":
-                    pass
+                        args["memory-operands"] = self.read_memory_operands()
+                case "CopyMemory":
+                    args["target-id"] = self.read()
+                    args["source-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["memory-operands"] = self.read_memory_operands()
+                case "CopyMemorySized":
+                    args["target-id"] = self.read()
+                    args["source-id"] = self.read()
+                    args["size-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["memory-operands"] = self.read_memory_operands()
+                case "AccessChain" | "InBoundsAccessChain":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["base-id"] = self.read()
+                    args["index-ids"] = self.read_rest()
+                case "PtrAccessChain" | "InBoundsPtrAccessChain":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["base-id"] = self.read()
+                    args["element-id"] = self.read()
+                    args["index-ids"] = self.read_rest()
+                case "ArrayLength":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["structure-id"] = self.read()
+                    args["array-member"] = self.read()
+                case "ImageTexelPointer":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    args["sample-id"] = self.read()
+                case "LifetimeStart" | "LifetimeStop":
+                    args["pointer-id"] = self.read()
+                    args["size"] = self.read()
+                case "VectorExtractDynamic":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["vector-id"] = self.read()
+                    args["index-id"] = self.read()
+                case "VectorInsertDynamic":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["vector-id"] = self.read()
+                    args["component-id"] = self.read()
+                    args["index-id"] = self.read()
+                case "VectorShuffle":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["vector1-id"] = self.read()
+                    args["vector2-id"] = self.read()
+                    args["components"] = self.read_rest()
+                case "CompositeConstruct":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["constituent-ids"] = self.read_rest()
+                case "CompositeExtract":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["composite-id"] = self.read()
+                    args["indices"] = self.read_rest()
+                case "CompositeInsert":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["object-id"] = self.read()
+                    args["composite-id"] = self.read()
+                    args["indices"] = self.read_rest()
+                case "SampledImage":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["image-id"] = self.read()
+                    args["sampler-id"] = self.read()
+                case (
+                    "ImageSampleImplicitLod"
+                    | "ImageSampleExplicitLod"
+                    | "ImageSampleProjImplicitLod"
+                    | "ImageSampleProjExplicitLod"
+                    | "ImageFetch"
+                ):
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["sampled-image-id" if inst["opcode"] != "ImageFetch" else "image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["image-operands"] = self.read_image_operands()
+                case (
+                    "ImageSampleDrefImplicitLod"
+                    | "ImageSampleDrefExplicitLod"
+                    | "ImageSampleProjDrefImplicitLod"
+                    | "ImageSampleProjDrefExplicitLod"
+                ):
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["sampled-image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    args["dref-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["image-operands"] = self.read_image_operands()
+                case "ImageGather":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["sampled-image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    args["component-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["image-operands"] = self.read_image_operands()
+                case "ImageDrefGather":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["sampled-image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    args["dref-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["image-operands"] = self.read_image_operands()
+                case "ImageRead":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["image-operands"] = self.read_image_operands()
+                case "ImageWrite":
+                    args["image-id"] = self.read()
+                    args["coordinate-id"] = self.read()
+                    args["texel-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["image-operands"] = self.read_image_operands()
+                case (
+                    "Image"
+                    | "ImageQueryFormat"
+                    | "ImageQueryOrder"
+                    | "ImageQuerySize"
+                    | "ImageQueryLevels"
+                    | "ImageQuerySamples"
+                    | "CopyObject"
+                    | "Transpose"
+                    | "ConvertFToU"
+                    | "ConvertFToS"
+                    | "ConvertSToF"
+                    | "ConvertUToF"
+                    | "UConvert"
+                    | "SConvert"
+                    | "FConvert"
+                    | "QuantizeToF16"
+                    | "ConvertPtrToU"
+                    | "SatConvertSToU"
+                    | "SatConvertUToS"
+                    | "ConvertUToPtr"
+                    | "PtrCastToGeneric"
+                    | "GenericCastToPtr"
+                    | "Bitcast"
+                    | "SNegate"
+                    | "FNegate"
+                    | "Not"
+                    | "LogicalNot"
+                    | "Any"
+                    | "All"
+                    | "IsNan"
+                    | "IsInf"
+                    | "IsFinite"
+                    | "IsNormal"
+                    | "SignBitSet"
+                    | "BitReverse"
+                    | "BitCount"
+                    | "DPdx"
+                    | "DPdy"
+                    | "Fwidth"
+                    | "DPdxFine"
+                    | "DPdyFine"
+                    | "FwidthFine"
+                    | "DPdxCoarse"
+                    | "DPdyCoarse"
+                    | "FwidthCoarse"
+                ):
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["operand-id"] = self.read()
+                case "ImageQuerySizeLod" | "ImageQueryLod":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["image-id"] = self.read()
+                    args["operand-id"] = self.read()
+                case "GenericCastToPtrExplicit":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["pointer-id"] = self.read()
+                    args["storage-class"] = self.read_storage_class()
+                case (
+                    "IAdd"
+                    | "FAdd"
+                    | "ISub"
+                    | "FSub"
+                    | "IMul"
+                    | "FMul"
+                    | "UDiv"
+                    | "SDiv"
+                    | "FDiv"
+                    | "UMod"
+                    | "SRem"
+                    | "SMod"
+                    | "FRem"
+                    | "FMod"
+                    | "VectorTimesScalar"
+                    | "MatrixTimesScalar"
+                    | "VectorTimesMatrix"
+                    | "MatrixTimesVector"
+                    | "MatrixTimesMatrix"
+                    | "OuterProduct"
+                    | "Dot"
+                    | "IAddCarry"
+                    | "ISubBorrow"
+                    | "UMulExtended"
+                    | "SMulExtended"
+                    | "LessOrGreater"
+                    | "Ordered"
+                    | "Unordered"
+                    | "LogicalEqual"
+                    | "LogicalNotEqual"
+                    | "LogicalOr"
+                    | "LogicalAnd"
+                    | "IEqual"
+                    | "INotEqual"
+                    | "UGreaterThan"
+                    | "SGreaterThan"
+                    | "UGreaterThanEqual"
+                    | "SGreaterThanEqual"
+                    | "ULessThan"
+                    | "SLessThan"
+                    | "ULessThanEqual"
+                    | "SLessThanEqual"
+                    | "FOrdEqual"
+                    | "FUnordEqual"
+                    | "FOrdNotEqual"
+                    | "FUnordNotEqual"
+                    | "FOrdLessThan"
+                    | "FUnordLessThan"
+                    | "FOrdGreaterThan"
+                    | "FUnordGreaterThan"
+                    | "FOrdLessThanEqual"
+                    | "FUnordLessThanEqual"
+                    | "FOrdGreaterThanEqual"
+                    | "FUnordGreaterThanEqual"
+                    | "ShiftRightLogical"
+                    | "ShiftRightArithmetic"
+                    | "ShiftLeftLogical"
+                    | "BitwiseOr"
+                    | "BitwiseXor"
+                    | "BitwiseAnd"
+                ):
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["operand1-id"] = self.read()
+                    args["operand2-id"] = self.read()
+                case "Select" | "BitFieldSExtract" | "BitFieldUExtract":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["operand1-id"] = self.read()
+                    args["operand2-id"] = self.read()
+                    args["operand3-id"] = self.read()
+                case "BitFieldInsert":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["base-id"] = self.read()
+                    args["insert-id"] = self.read()
+                    args["offset-id"] = self.read()
+                    args["count-id"] = self.read()
+                case "ControlBarrier":
+                    args["execution-scope-id"] = self.read()
+                    args["memory-scope-id"] = self.read()
+                    args["semantics-id"] = self.read()
+                case "MemoryBarrier":
+                    args["memory-scope-id"] = self.read()
+                    args["semantics-id"] = self.read()
+                case "AtomicLoad" | "AtomicIIncrement" | "AtomicIDecrement":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["pointer-id"] = self.read()
+                    args["scope-id"] = self.read()
+                    args["semantics-id"] = self.read()
+                case "AtomicStore":
+                    args["pointer-id"] = self.read()
+                    args["scope-id"] = self.read()
+                    args["semantics-id"] = self.read()
+                    args["value-id"] = self.read()
+                case (
+                    "AtomicExchange"
+                    | "AtomicIAdd"
+                    | "AtomicISub"
+                    | "AtomicSMin"
+                    | "AtomicUMin"
+                    | "AtomicSMax"
+                    | "AtomicUMax"
+                    | "AtomicAnd"
+                    | "AtomicOr"
+                    | "AtomicXor"
+                ):
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["pointer-id"] = self.read()
+                    args["scope-id"] = self.read()
+                    args["semantics-id"] = self.read()
+                    args["value-id"] = self.read()
+                case "AtomicCompareExchange" | "AtomicCompareExchangeWeak":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    args["pointer-id"] = self.read()
+                    args["scope-id"] = self.read()
+                    args["equal-semantics-id"] = self.read()
+                    args["unequal-semantics-id"] = self.read()
+                    args["value-id"] = self.read()
+                    args["comparator-id"] = self.read()
+                case "Phi":
+                    args["result-type-id"] = self.read()
+                    args["result-id"] = self.read()
+                    pairs = []
+                    while self.buf.hasunit():
+                        var_id = self.read()
+                        parent_id = self.read() if self.buf.hasunit() else None
+                        pairs.append({"variable-id": var_id, "parent-id": parent_id})
+                    args["incoming"] = pairs
+                case "LoopMerge":
+                    args["merge-block-id"] = self.read()
+                    args["continue-target-id"] = self.read()
+                    args["loop-control"] = utils.unpack_flags(
+                        self.read(),
+                        (
+                            (0, "Unroll"),
+                            (1, "DontUnroll"),
+                            (2, "DependencyInfinite"),
+                            (3, "DependencyLength"),
+                        ),
+                    )
+                    if self.buf.hasunit():
+                        args["operands"] = self.read_rest()
+                case "SelectionMerge":
+                    args["merge-block-id"] = self.read()
+                    args["selection-control"] = utils.unpack_flags(
+                        self.read(),
+                        ((0, "Flatten"), (1, "DontFlatten")),
+                    )
+                case "Label":
+                    args["result-id"] = self.read()
+                case "Branch":
+                    args["target-label-id"] = self.read()
+                case "BranchConditional":
+                    args["condition-id"] = self.read()
+                    args["true-label-id"] = self.read()
+                    args["false-label-id"] = self.read()
+                    if self.buf.hasunit():
+                        args["branch-weights"] = self.read_rest()
+                case "Switch":
+                    args["selector-id"] = self.read()
+                    args["default-id"] = self.read()
+                    targets = []
+                    while self.buf.hasunit():
+                        lit = self.read()
+                        label_id = self.read() if self.buf.hasunit() else None
+                        targets.append({"literal": lit, "label-id": label_id})
+                    args["targets"] = targets
+                case "ReturnValue":
+                    args["value-id"] = self.read()
+                case "EmitStreamVertex" | "EndStreamPrimitive":
+                    args["stream-id"] = self.read()
                 case _:
-                    inst["arguments"]["raw"] = self.read_rest()
+                    args["raw"] = self.read_rest()
                     inst["unknown"] = True
 
             self.buf.sapunit()

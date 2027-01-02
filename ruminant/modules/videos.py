@@ -476,6 +476,7 @@ class MatroskaModule(module.RuminantModule):
                         parsed["array-count"] = self.buf.ru8()
 
                         parsed["arrays"] = []
+                        state = {}
                         for i in range(0, parsed["array-count"]):
                             array = {}
                             array["array-completeness"] = self.buf.rb(1)
@@ -494,7 +495,7 @@ class MatroskaModule(module.RuminantModule):
 
                                 self.buf.pasunit(entry["nalu-length"])
 
-                                entry["nalu"] = FFMpreg.read_h265_nalu(self.buf)
+                                entry["nalu"] = FFMpreg.read_h265_nalu(self.buf, state=state)
 
                                 self.buf.sapunit()
 
@@ -519,7 +520,7 @@ class MatroskaModule(module.RuminantModule):
 
                             self.buf.pasunit(nalu["length"])
 
-                            nalu["payload"] = FFMpreg.read_h265_nalu(self.buf)
+                            nalu["payload"] = FFMpreg.read_h265_nalu(self.buf, state=state)
 
                             self.buf.sapunit()
 
@@ -569,8 +570,9 @@ class MatroskaModule(module.RuminantModule):
                         parsed["initial-presentation-delay-minus-one"] = temp & 0x0f
 
                         parsed["obus"] = []
+                        state = {}
                         while self.buf.hasunit():
-                            parsed["obus"].append(FFMpreg.read_av1_obu(self.buf))
+                            parsed["obus"].append(FFMpreg.read_av1_obu(self.buf, state=state))
 
                         codec_privates[stream["id"]]["parsed"] = parsed
                         self.buf.sapunit()
@@ -583,7 +585,7 @@ class MatroskaModule(module.RuminantModule):
 
                         stream["samples"][index] = []
                         while self.buf.hasunit():
-                            stream["samples"][index].append(FFMpreg.read_av1_obu(self.buf))
+                            stream["samples"][index].append(FFMpreg.read_av1_obu(self.buf, state=state))
 
                         self.buf.sapunit()
                 case "V_AV2":
@@ -609,8 +611,9 @@ class MatroskaModule(module.RuminantModule):
                             parsed["reserved"] = self.buf.rb(4)
 
                         parsed["obus"] = []
+                        state = {}
                         while self.buf.hasunit():
-                            parsed["obus"].append(FFMpreg.read_av2_obu(self.buf))
+                            parsed["obus"].append(FFMpreg.read_av2_obu(self.buf, state=state))
 
                         codec_privates[stream["id"]]["parsed"] = parsed
                         self.buf.sapunit()
@@ -623,7 +626,7 @@ class MatroskaModule(module.RuminantModule):
 
                         stream["samples"][index] = []
                         while self.buf.hasunit():
-                            stream["samples"][index].append(FFMpreg.read_av2_obu(self.buf))
+                            stream["samples"][index].append(FFMpreg.read_av2_obu(self.buf, state=state))
 
                         self.buf.sapunit()
                 case "V_DIRAC":
@@ -728,6 +731,7 @@ class MatroskaModule(module.RuminantModule):
 
                         parsed["array-count"] = self.buf.ru8()
                         parsed["arrays"] = []
+                        state = {}
                         for i in range(0, parsed["array-count"]):
                             array = {}
                             array["completeness"] = self.buf.rb(1)
@@ -739,7 +743,7 @@ class MatroskaModule(module.RuminantModule):
                             for i in range(0, array["nalu-count"]):
                                 self.buf.pasunit(self.buf.ru16())
 
-                                array["nalus"].append(FFMpreg.read_h266_nalu(self.buf))
+                                array["nalus"].append(FFMpreg.read_h266_nalu(self.buf, state=state))
 
                                 self.buf.sapunit()
 
@@ -762,7 +766,7 @@ class MatroskaModule(module.RuminantModule):
 
                             self.buf.pasunit(nalu["length"])
 
-                            nalu["payload"] = FFMpreg.read_h266_nalu(self.buf)
+                            nalu["payload"] = FFMpreg.read_h266_nalu(self.buf, state=state)
 
                             self.buf.sapunit()
 
@@ -905,6 +909,7 @@ class MatroskaModule(module.RuminantModule):
 
                         self.buf.sapunit()
                 case "V_MPEG2":
+                    state = {}
                     if stream["id"] in codec_privates:
                         with self.buf:
                             self.buf.seek(codec_privates[stream["id"]]["data-offset"])
@@ -915,7 +920,7 @@ class MatroskaModule(module.RuminantModule):
                                 self.buf.seek(offset)
                                 self.buf.pasunit(length)
 
-                                parsed["packets"].append(FFMpreg.read_mpeg2_packet(self.buf))
+                                parsed["packets"].append(FFMpreg.read_mpeg2_packet(self.buf, state=state))
 
                                 self.buf.sapunit()
 
@@ -933,7 +938,7 @@ class MatroskaModule(module.RuminantModule):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            stream["samples"][index].append(FFMpreg.read_mpeg2_packet(self.buf))
+                            stream["samples"][index].append(FFMpreg.read_mpeg2_packet(self.buf, state=state))
 
                             self.buf.sapunit()
 
@@ -1010,11 +1015,12 @@ class MatroskaModule(module.RuminantModule):
                         self.buf.pasunit(codec_privates[stream["id"]]["length"])
 
                         parsed["packets"] = []
+                        state = {}
                         for offset, length in FFMpreg.find_start_codes(self.buf):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            parsed["packets"].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+                            parsed["packets"].append(FFMpreg.read_mpeg4p2_packet(self.buf, state=state))
 
                             self.buf.sapunit()
 
@@ -1032,7 +1038,7 @@ class MatroskaModule(module.RuminantModule):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            stream["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+                            stream["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf, state=state))
 
                             self.buf.sapunit()
 
@@ -1717,11 +1723,12 @@ class MpegTsModule(module.RuminantModule):
                 match self.es[pid][0]:
                     case 27:
                         sample["nalus"] = []
+                        state: dict = {}
                         for offset, length in FFMpreg.find_start_codes(buf):
                             buf.seek(offset)
                             buf.pasunit(length)
 
-                            sample["nalus"].append(FFMpreg.read_h264_nalu(buf))
+                            sample["nalus"].append(FFMpreg.read_h264_nalu(buf, state=state))
 
                             buf.sapunit()
                     case 3:
@@ -1734,11 +1741,12 @@ class MpegTsModule(module.RuminantModule):
                             sample["frames"].append(FFMpreg.read_mp3_frame(buf))
                     case 36:
                         sample["nalus"] = []
+                        state = {}
                         for offset, length in FFMpreg.find_start_codes(buf):
                             buf.seek(offset)
                             buf.pasunit(length)
 
-                            sample["nalus"].append(FFMpreg.read_h265_nalu(buf))
+                            sample["nalus"].append(FFMpreg.read_h265_nalu(buf, state=state))
 
                             buf.sapunit()
                     case 15:
@@ -1749,11 +1757,12 @@ class MpegTsModule(module.RuminantModule):
                         sample["tag"] = chew(Buf(ess[index]["blob"][ess[index]["header"]["length"] :]))
                     case 2:
                         sample["packets"] = []
+                        state = {}
                         for offset, length in FFMpreg.find_start_codes(buf):
                             buf.seek(offset)
                             buf.pasunit(length)
 
-                            sample["packets"].append(FFMpreg.read_mpeg2_packet(buf))
+                            sample["packets"].append(FFMpreg.read_mpeg2_packet(buf, state=state))
 
                             buf.sapunit()
                     case 209:
@@ -1762,11 +1771,12 @@ class MpegTsModule(module.RuminantModule):
                             sample["packets"].append(FFMpreg.read_dirac_packet(buf))
                     case 51:
                         sample["nalus"] = []
+                        state = {}
                         for offset, length in FFMpreg.find_start_codes(buf):
                             buf.seek(offset)
                             buf.pasunit(length)
 
-                            sample["nalus"].append(FFMpreg.read_h266_nalu(buf))
+                            sample["nalus"].append(FFMpreg.read_h266_nalu(buf, state=state))
 
                             buf.sapunit()
                     case 144:
@@ -2403,9 +2413,12 @@ class AsfModule(module.RuminantModule):
                                 }
                     case "HEVC" | "H265" | "HVC1" | "HEV1":
                         nal_length_size = 0
+                        state = {}
 
                         if csd.startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01")):
-                            stream["codec-data"] = {"nalus": read_start_code_units(csd, FFMpreg.read_h265_nalu)}
+                            stream["codec-data"] = {
+                                "nalus": read_start_code_units(csd, lambda b: FFMpreg.read_h265_nalu(b, state=state))
+                            }
                         elif csd.startswith(b"\x01"):
                             csd_buf = Buf(csd)
                             parsed = {}
@@ -2440,7 +2453,7 @@ class AsfModule(module.RuminantModule):
                                 for _ in range(0, array["nalu-count"]):
                                     entry: dict = {"nalu-length": csd_buf.ru16()}
                                     csd_buf.pasunit(entry["nalu-length"])
-                                    entry["nalu"] = FFMpreg.read_h265_nalu(csd_buf)
+                                    entry["nalu"] = FFMpreg.read_h265_nalu(csd_buf, state=state)
                                     csd_buf.sapunit()
                                     array["nalus"].append(entry)
                                 parsed["arrays"].append(array)
@@ -2456,31 +2469,56 @@ class AsfModule(module.RuminantModule):
                                 while sample_buf.hasunit(nal_length_size):
                                     nalu = {"length": int.from_bytes(sample_buf.read(nal_length_size), "big")}
                                     sample_buf.pasunit(nalu["length"])
-                                    nalu["payload"] = FFMpreg.read_h265_nalu(sample_buf)
+                                    nalu["payload"] = FFMpreg.read_h265_nalu(sample_buf, state=state)
                                     sample_buf.sapunit()
                                     nalus.append(nalu)
                                 stream["samples"][index] = {"nalus": nalus}
                             else:
-                                stream["samples"][index] = {"nalus": read_start_code_units(sample_data, FFMpreg.read_h265_nalu)}
+                                stream["samples"][index] = {
+                                    "nalus": read_start_code_units(
+                                        sample_data, lambda b: FFMpreg.read_h265_nalu(b, state=state)
+                                    )
+                                }
                     case "VVC1" | "H266" | "VVI1":
+                        state = {}
                         if csd:
-                            stream["codec-data"] = {"nalus": read_start_code_units(csd, FFMpreg.read_h266_nalu)}
+                            stream["codec-data"] = {
+                                "nalus": read_start_code_units(csd, lambda b: FFMpreg.read_h266_nalu(b, state=state))
+                            }
                         stream["samples"] = {
-                            index: {"nalus": read_start_code_units(bytes(samples[index]), FFMpreg.read_h266_nalu)}
+                            index: {
+                                "nalus": read_start_code_units(
+                                    bytes(samples[index]), lambda b: FFMpreg.read_h266_nalu(b, state=state)
+                                )
+                            }
                             for index in get_ranges(stream, len(samples))
                         }
                     case "MPEG2" | "MPG2" | "MP2V" | "MMES":
+                        state = {}
                         if csd:
-                            stream["codec-data"] = {"packets": read_start_code_units(csd, FFMpreg.read_mpeg2_packet)}
+                            stream["codec-data"] = {
+                                "packets": read_start_code_units(csd, lambda b: FFMpreg.read_mpeg2_packet(b, state=state))
+                            }
                         stream["samples"] = {
-                            index: {"packets": read_start_code_units(bytes(samples[index]), FFMpreg.read_mpeg2_packet)}
+                            index: {
+                                "packets": read_start_code_units(
+                                    bytes(samples[index]), lambda b: FFMpreg.read_mpeg2_packet(b, state=state)
+                                )
+                            }
                             for index in get_ranges(stream, len(samples))
                         }
                     case "MP4V" | "MP42" | "MP43" | "MP4S" | "M4S2" | "DIVX" | "DX50" | "XVID" | "FMP4":
+                        state = {}
                         if csd:
-                            stream["codec-data"] = {"packets": read_start_code_units(csd, FFMpreg.read_mpeg4p2_packet)}
+                            stream["codec-data"] = {
+                                "packets": read_start_code_units(csd, lambda b: FFMpreg.read_mpeg4p2_packet(b, state=state))
+                            }
                         stream["samples"] = {
-                            index: {"packets": read_start_code_units(bytes(samples[index]), FFMpreg.read_mpeg4p2_packet)}
+                            index: {
+                                "packets": read_start_code_units(
+                                    bytes(samples[index]), lambda b: FFMpreg.read_mpeg4p2_packet(b, state=state)
+                                )
+                            }
                             for index in get_ranges(stream, len(samples))
                         }
                     case "VP80":
@@ -2494,17 +2532,23 @@ class AsfModule(module.RuminantModule):
                             for index in get_ranges(stream, len(samples))
                         }
                     case "AV01":
+                        state = {}
                         if csd:
-                            stream["codec-data"] = {"obus": read_all_units(csd, FFMpreg.read_av1_obu)}
+                            stream["codec-data"] = {"obus": read_all_units(csd, lambda b: FFMpreg.read_av1_obu(b, state=state))}
                         stream["samples"] = {
-                            index: {"obus": read_all_units(bytes(samples[index]), FFMpreg.read_av1_obu)}
+                            index: {
+                                "obus": read_all_units(bytes(samples[index]), lambda b: FFMpreg.read_av1_obu(b, state=state))
+                            }
                             for index in get_ranges(stream, len(samples))
                         }
                     case "AV02":
+                        state = {}
                         if csd:
-                            stream["codec-data"] = {"obus": read_all_units(csd, FFMpreg.read_av2_obu)}
+                            stream["codec-data"] = {"obus": read_all_units(csd, lambda b: FFMpreg.read_av2_obu(b, state=state))}
                         stream["samples"] = {
-                            index: {"obus": read_all_units(bytes(samples[index]), FFMpreg.read_av2_obu)}
+                            index: {
+                                "obus": read_all_units(bytes(samples[index]), lambda b: FFMpreg.read_av2_obu(b, state=state))
+                            }
                             for index in get_ranges(stream, len(samples))
                         }
                     case "DRAC":
@@ -2932,7 +2976,10 @@ class DuckIvfModule(module.RuminantModule):
                 ranges = utils.expand_ranges(secrets.get_parameter("0", meta, "ranges"), 0, meta["frame-count"] - 1) or []
 
                 meta["samples"] = {}
+                state: dict = {}
                 for i in range(0, meta["frame-count"]):
+                    if self.buf.available() < 12:
+                        break
                     length = self.buf.ru32l()
                     self.buf.skip(8)
 
@@ -2941,7 +2988,7 @@ class DuckIvfModule(module.RuminantModule):
 
                         meta["samples"][i] = []
                         while self.buf.hasunit():
-                            meta["samples"][i].append(FFMpreg.read_av1_obu(self.buf))
+                            meta["samples"][i].append(FFMpreg.read_av1_obu(self.buf, state=state))
 
                         self.buf.sapunit()
                     else:
@@ -2950,7 +2997,10 @@ class DuckIvfModule(module.RuminantModule):
                 ranges = utils.expand_ranges(secrets.get_parameter("0", meta, "ranges"), 0, meta["frame-count"] - 1) or []
 
                 meta["samples"] = {}
+                state = {}
                 for i in range(0, meta["frame-count"]):
+                    if self.buf.available() < 12:
+                        break
                     length = self.buf.ru32l()
                     self.buf.skip(8)
 
@@ -2959,7 +3009,7 @@ class DuckIvfModule(module.RuminantModule):
 
                         meta["samples"][i] = []
                         while self.buf.hasunit():
-                            meta["samples"][i].append(FFMpreg.read_av2_obu(self.buf))
+                            meta["samples"][i].append(FFMpreg.read_av2_obu(self.buf, state=state))
 
                         self.buf.sapunit()
                     else:
@@ -2969,6 +3019,8 @@ class DuckIvfModule(module.RuminantModule):
 
                 meta["samples"] = {}
                 for i in range(0, meta["frame-count"]):
+                    if self.buf.available() < 12:
+                        break
                     length = self.buf.ru32l()
                     self.buf.skip(8)
 
@@ -2985,6 +3037,8 @@ class DuckIvfModule(module.RuminantModule):
 
                 meta["samples"] = {}
                 for i in range(0, meta["frame-count"]):
+                    if self.buf.available() < 12:
+                        break
                     length = self.buf.ru32l()
                     self.buf.skip(8)
 
@@ -3532,14 +3586,18 @@ class FlashVideoModule(module.RuminantModule):
                                             sample["sequence-parameter-sets"] = []
                                             for _ in range(0, sample["sequence-parameter-set-count"]):
                                                 self.buf.pasunit(self.buf.ru16())
-                                                sample["sequence-parameter-sets"].append(FFMpreg.read_h264_nalu(self.buf))
+                                                sample["sequence-parameter-sets"].append(
+                                                    FFMpreg.read_h264_nalu(self.buf, state=codec.setdefault("state", {}))
+                                                )
                                                 self.buf.sapunit()
 
                                             sample["picture-parameter-set-count"] = self.buf.ru8()
                                             sample["picture-parameter-sets"] = []
                                             for _ in range(0, sample["picture-parameter-set-count"]):
                                                 self.buf.pasunit(self.buf.ru16())
-                                                sample["picture-parameter-sets"].append(FFMpreg.read_h264_nalu(self.buf))
+                                                sample["picture-parameter-sets"].append(
+                                                    FFMpreg.read_h264_nalu(self.buf, state=codec.setdefault("state", {}))
+                                                )
                                                 self.buf.sapunit()
 
                                             if sample["avc-profile-indication"] not in (66, 77, 88):
@@ -3556,7 +3614,9 @@ class FlashVideoModule(module.RuminantModule):
                                                     for _ in range(0, sample["picture-parameter-set-ext-count"]):
                                                         self.buf.pasunit(self.buf.ru16())
                                                         sample["picture-parameter-set-exts"].append(
-                                                            FFMpreg.read_h264_nalu(self.buf)
+                                                            FFMpreg.read_h264_nalu(
+                                                                self.buf, state=codec.setdefault("state", {})
+                                                            )
                                                         )
                                                         self.buf.sapunit()
                                         case "CodedFrames":
@@ -3566,7 +3626,9 @@ class FlashVideoModule(module.RuminantModule):
                                                     int.from_bytes(self.buf.read(codec.get("prefix-length", 4)), "big")
                                                 )
 
-                                                sample["nalus"].append(FFMpreg.read_h264_nalu(self.buf))
+                                                sample["nalus"].append(
+                                                    FFMpreg.read_h264_nalu(self.buf, state=codec.setdefault("state", {}))
+                                                )
 
                                                 self.buf.sapunit()
                                         case _:
@@ -3634,7 +3696,9 @@ class FlashVideoModule(module.RuminantModule):
 
                                                     self.buf.pasunit(entry["nalu-length"])
 
-                                                    entry["nalu"] = FFMpreg.read_h265_nalu(self.buf)
+                                                    entry["nalu"] = FFMpreg.read_h265_nalu(
+                                                        self.buf, state=codec.setdefault("state", {})
+                                                    )
 
                                                     self.buf.sapunit()
 
@@ -3648,7 +3712,9 @@ class FlashVideoModule(module.RuminantModule):
                                                     int.from_bytes(self.buf.read(codec.get("prefix-length", 4)), "big")
                                                 )
 
-                                                sample["nalus"].append(FFMpreg.read_h265_nalu(self.buf))
+                                                sample["nalus"].append(
+                                                    FFMpreg.read_h265_nalu(self.buf, state=codec.setdefault("state", {}))
+                                                )
 
                                                 self.buf.sapunit()
                                         case _:
@@ -3694,11 +3760,15 @@ class FlashVideoModule(module.RuminantModule):
                                             sample["initial-presentation-delay-minus-one"] = temp & 0x0f
                                             sample["obus"] = []
                                             while self.buf.hasunit():
-                                                sample["obus"].append(FFMpreg.read_av1_obu(self.buf))
+                                                sample["obus"].append(
+                                                    FFMpreg.read_av1_obu(self.buf, state=codec.setdefault("state", {}))
+                                                )
                                         case "CodedFrames" | "CodedFramesX":
                                             sample["obus"] = []
                                             while self.buf.hasunit():
-                                                sample["obus"].append(FFMpreg.read_av1_obu(self.buf))
+                                                sample["obus"].append(
+                                                    FFMpreg.read_av1_obu(self.buf, state=codec.setdefault("state", {}))
+                                                )
                                         case "Metadata":
                                             sample["objects"] = []
                                             while self.buf.hasunit():

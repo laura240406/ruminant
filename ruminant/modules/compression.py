@@ -897,7 +897,7 @@ class SevenZipModule(module.RuminantModule):
 
         return self.decode_folder(streams_info, 0)
 
-    def build_files_tree(self, header: dict) -> dict:
+    def build_files_tree(self, header: dict, tar: utils.TreeOutputter | None = None) -> dict:
         files_info = header.get("files-info")
         if not files_info:
             return {}
@@ -1031,9 +1031,15 @@ class SevenZipModule(module.RuminantModule):
                         entry["type"] = "file"
                         entry["size"] = 0
                         entry["data"] = chew(b"")
+
+                        if tar:
+                            tar.add_file(entry["path"], Buf(b""))
                     else:
                         entry["type"] = "directory"
                         entry["children"] = {}
+
+                        if tar:
+                            tar.add_directory(entry["path"])
                 else:
                     entry["type"] = "file"
                     entry["empty-stream"] = False
@@ -1060,6 +1066,10 @@ class SevenZipModule(module.RuminantModule):
                             fbuf.setunit(st["size"])
                             with fbuf.subunit():
                                 entry["data"] = chew(fbuf)
+
+                                if tar:
+                                    fbuf.seek(0)
+                                    tar.add_file(entry["path"], fbuf)
 
                 cur = tree
                 for j in range(0, len(parts) - 1):
@@ -1141,7 +1151,12 @@ class SevenZipModule(module.RuminantModule):
 
         self.buf.sapunit()
 
+        tar = utils.TreeOutputter.request(meta)
+
         if "header" in meta:
-            meta["files"] = self.build_files_tree(meta["header"])
+            meta["files"] = self.build_files_tree(meta["header"], tar)
+
+        if tar:
+            tar.finalize()
 
         return meta

@@ -274,6 +274,7 @@ class ZipModule(module.RuminantModule):
 
         meta["key"] = None
         meta["files"] = []
+        tar = utils.TreeOutputter.request(meta)
         while self.buf.pu32() == 0x504b0102:
             self.buf.skip(4)
 
@@ -516,12 +517,20 @@ class ZipModule(module.RuminantModule):
                                 case "Uncompressed":
                                     file["data"] = chew(fd)
 
+                                    if tar:
+                                        fd.seek(0)
+                                        tar.add_file(file["filename"], fd)
+
                                 case "Deflate":
                                     fd2 = tempfile.TemporaryFile()
                                     utils.stream_deflate(fd, fd2, fd.available())
                                     fd2.seek(0)
 
                                     file["data"] = chew(fd2)
+
+                                    if tar:
+                                        fd2.seek(0)
+                                        tar.add_file(file["filename"], Buf(fd2))
                         else:
                             with self.buf.sub(file["meta"]["compressed-size"]):
                                 file["encrypted-data"] = chew(self.buf, blob_mode=True)
@@ -531,6 +540,10 @@ class ZipModule(module.RuminantModule):
                                 with self.buf.sub(file["uncompressed-size"]):
                                     file["data"] = chew(self.buf)
 
+                                    if tar:
+                                        self.buf.seek(0)
+                                        tar.add_file(file["filename"], self.buf)
+
                             case "Deflate":
                                 with self.buf.sub(file["meta"]["compressed-size"]):
                                     tfd = tempfile.TemporaryFile()
@@ -538,6 +551,15 @@ class ZipModule(module.RuminantModule):
                                     tfd.seek(0)
 
                                     file["data"] = chew(tfd)
+
+                                    if tar:
+                                        tfd.seek(0)
+                                        tar.add_file(file["filename"], Buf(tfd))
+            elif tar:
+                if file["filename"].endswith("/"):
+                    tar.add_directory(file["filename"])
+                else:
+                    tar.add_file(file["filename"], Buf(b""))
 
             meta["files"].append(file)
 
@@ -559,6 +581,9 @@ class ZipModule(module.RuminantModule):
                     meta["apk-signature"]["entries"].append(self.read_attribute())
 
                 self.buf.sapunit()
+
+        if tar:
+            tar.finalize()
 
         self.buf.seek(eof)
 
@@ -692,12 +717,13 @@ class RIFFModule(module.RuminantModule):
                 match codec:
                     case "H264" | "X264":
                         sample = []
+                        state: dict = {}
 
                         for offset, length in FFMpreg.find_start_codes(self.buf):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            sample.append(FFMpreg.read_h264_nalu(self.buf))
+                            sample.append(FFMpreg.read_h264_nalu(self.buf, state=state))
 
                             self.buf.sapunit()
                     case "MP3":
@@ -710,8 +736,9 @@ class RIFFModule(module.RuminantModule):
                             sample.append(FFMpreg.read_mp2_frame(self.buf))
                     case "AV01":
                         sample = []
+                        state = {}
                         while self.buf.hasunit():
-                            sample.append(FFMpreg.read_av1_obu(self.buf))
+                            sample.append(FFMpreg.read_av1_obu(self.buf, state=state))
                     case "AC-3":
                         sample = []
                         while self.buf.hasunit():
@@ -725,22 +752,24 @@ class RIFFModule(module.RuminantModule):
                             sample = chew(self.buf)
                     case "mpg2":
                         sample = []
+                        state = {}
 
                         for offset, length in FFMpreg.find_start_codes(self.buf):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            sample.append(FFMpreg.read_mpeg2_packet(self.buf))
+                            sample.append(FFMpreg.read_mpeg2_packet(self.buf, state=state))
 
                             self.buf.sapunit()
                     case "H265" | "HEVC":
                         sample = []
+                        state = {}
 
                         for offset, length in FFMpreg.find_start_codes(self.buf):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            sample.append(FFMpreg.read_h265_nalu(self.buf))
+                            sample.append(FFMpreg.read_h265_nalu(self.buf, state=state))
 
                             self.buf.sapunit()
                     case "drac":
@@ -753,11 +782,12 @@ class RIFFModule(module.RuminantModule):
                             sample.append(FFMpreg.read_dts_frame(self.buf))
                     case "avc1":
                         sample = []
+                        state = {}
 
                         while self.buf.hasunit():
                             self.buf.pasunit(self.buf.ru32())
 
-                            sample.append(FFMpreg.read_h264_nalu(self.buf))
+                            sample.append(FFMpreg.read_h264_nalu(self.buf, state=state))
 
                             self.buf.sapunit()
                     case "VP90":
@@ -766,12 +796,13 @@ class RIFFModule(module.RuminantModule):
                         sample = FFMpreg.read_vp8_packet(self.buf)
                     case "FMP4":
                         sample = []
+                        state = {}
 
                         for offset, length in FFMpreg.find_start_codes(self.buf):
                             self.buf.seek(offset)
                             self.buf.pasunit(length)
 
-                            sample.append(FFMpreg.read_mpeg4p2_packet(self.buf))
+                            sample.append(FFMpreg.read_mpeg4p2_packet(self.buf, state=state))
 
                             self.buf.sapunit()
                     # BOOK New AVI codec
@@ -1336,6 +1367,7 @@ class ArModule(module.RuminantModule):
 
         self.buf.skip(8)
         meta["files"] = []
+        tar = utils.TreeOutputter.request(meta)
         while self.buf.available() >= 58:
             file = {}
             file["name"] = self.buf.rs(16).rstrip(" ")
@@ -1349,12 +1381,19 @@ class ArModule(module.RuminantModule):
             self.buf.pasunit(file["size"])
             with self.buf.subunit():
                 file["content"] = chew(self.buf)
+
+                if tar:
+                    self.buf.seek(0)
+                    tar.add_file(file["name"], self.buf)
             self.buf.sapunit()
 
             if self.buf.tell() % 2 != 0:
                 self.buf.skip(1)
 
             meta["files"].append(file)
+
+        if tar:
+            tar.finalize()
 
         return meta
 
@@ -1372,8 +1411,9 @@ class CpioModule(module.RuminantModule):
         meta["type"] = "cpio"
 
         meta["files"] = []
+        tar = utils.TreeOutputter.request(meta)
         while self.buf.available() >= 110 and self.buf.peek(6) in (b"070701", b"070702"):
-            file = {}
+            file: dict = {}
             self.buf.skip(6)
             file["inode"] = int(self.buf.rs(8), 16)
             file["mode"] = self.buf.rs(8)
@@ -1393,16 +1433,29 @@ class CpioModule(module.RuminantModule):
             while self.buf.tell() % 4 != 0:
                 self.buf.skip(1)
 
+            name = file["name"].rstrip("\x00")
             if file["size"] > 0:
                 self.buf.pasunit(file["size"])
                 with self.buf.subunit():
                     file["content"] = chew(self.buf)
+
+                    if tar and name != "TRAILER!!!":
+                        self.buf.seek(0)
+                        tar.add_file(name, self.buf)
                 self.buf.sapunit()
 
                 while self.buf.tell() % 4 != 0:
                     self.buf.skip(1)
+            elif tar and name != "TRAILER!!!":
+                if int(file["mode"], 16) & 0xf000 == 0x4000:
+                    tar.add_directory(name)
+                else:
+                    tar.add_file(name, Buf(b""))
 
             meta["files"].append(file)
+
+        if tar:
+            tar.finalize()
 
         return meta
 
@@ -1617,6 +1670,7 @@ class CabinetModule(module.RuminantModule):
 
         self.buf.seek(meta["header"]["cffile-offset"])
         meta["files"] = []
+        tar = utils.TreeOutputter.request(meta)
         for i in range(0, meta["header"]["file-count"]):
             file: dict = {}
             file["uncompressed-size"] = self.buf.ru32l()
@@ -1655,7 +1709,14 @@ class CabinetModule(module.RuminantModule):
                 with fd.sub(file["uncompressed-size"]):
                     file["data"] = chew(fd)
 
+                    if tar:
+                        fd.seek(0)
+                        tar.add_file(file["name"], fd)
+
             meta["files"].append(file)
+
+        if tar:
+            tar.finalize()
 
         for fd in fds:
             if fd:

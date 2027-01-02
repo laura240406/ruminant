@@ -1749,6 +1749,13 @@ class IsoModule(module.RuminantModule):
 
                     self.buf.sapunit()
             case "av01":
+                av1C_list = self.get_all(codec["data"]["atoms"], "av1C")
+                state = {}
+                if av1C_list:
+                    for obu in av1C_list[0]["data"].get("obus", []):
+                        if obu.get("type") == "SEQUENCE_HEADER":
+                            state["seq"] = obu
+
                 if self.get_all(atoms, "ftyp")[0]["data"]["major-brand"] == "avis":
                     data["pictures"] = []
                     for i in range(0, len(sample_to_offset)):
@@ -1757,7 +1764,7 @@ class IsoModule(module.RuminantModule):
                         self.buf.pasunit(sample_sizes[i])
 
                         while self.buf.unit > 0:
-                            picture.append(FFMpreg.read_av1_obu(self.buf))
+                            picture.append(FFMpreg.read_av1_obu(self.buf, state=state))
 
                         data["pictures"].append(picture)
                         self.buf.sapunit()
@@ -1771,7 +1778,7 @@ class IsoModule(module.RuminantModule):
 
                         obus = []
                         while self.buf.unit > 0:
-                            obus.append(FFMpreg.read_av1_obu(self.buf))
+                            obus.append(FFMpreg.read_av1_obu(self.buf, state=state))
 
                         data["samples"][index] = obus
 
@@ -1792,6 +1799,15 @@ class IsoModule(module.RuminantModule):
                 ranges = utils.expand_ranges(secrets.get_parameter("0", data, "ranges"), 0, len(sample_to_offset) - 1)
                 data["samples"] = {}
 
+                state = {}
+                for array in hvcC["data"].get("arrays", []):
+                    for entry in array.get("nalus", []):
+                        nal = entry["nalu"]
+                        self.buf.seek(nal["offset"])
+                        self.buf.pasunit(entry["nalu-length"])
+                        FFMpreg.read_h265_nalu(self.buf, state=state)
+                        self.buf.sapunit()
+
                 for index in ranges:
                     self.buf.seek(sample_to_offset[index])
                     self.buf.pasunit(sample_sizes[index])
@@ -1803,7 +1819,7 @@ class IsoModule(module.RuminantModule):
 
                         self.buf.pasunit(nalu["length"])
 
-                        nalu["payload"] = FFMpreg.read_h265_nalu(self.buf)
+                        nalu["payload"] = FFMpreg.read_h265_nalu(self.buf, state=state)
 
                         self.buf.sapunit()
 
@@ -1818,6 +1834,14 @@ class IsoModule(module.RuminantModule):
                 ranges = utils.expand_ranges(secrets.get_parameter("0", data, "ranges"), 0, len(sample_to_offset) - 1)
                 data["samples"] = {}
 
+                state = {}
+                for array in vvcC["data"].get("arrays", []):
+                    for nal in array.get("nalus", []):
+                        self.buf.seek(nal["offset"])
+                        self.buf.pasunit(nal["length"])
+                        FFMpreg.read_h266_nalu(self.buf, state=state)
+                        self.buf.sapunit()
+
                 for index in ranges:
                     self.buf.seek(sample_to_offset[index])
                     self.buf.pasunit(sample_sizes[index])
@@ -1829,7 +1853,7 @@ class IsoModule(module.RuminantModule):
 
                         self.buf.pasunit(nalu["length"])
 
-                        nalu["payload"] = FFMpreg.read_h266_nalu(self.buf)
+                        nalu["payload"] = FFMpreg.read_h266_nalu(self.buf, state=state)
 
                         self.buf.sapunit()
 
@@ -1901,31 +1925,34 @@ class IsoModule(module.RuminantModule):
                             if child["tag"] == "DecoderSpecificInfo":
                                 codec_info = child["value"]
 
+                state = {}
                 match mode:
                     case "mpeg2":
-                        buf = Buf(bytes.fromhex(codec_info["payload"]))
-                        codec_info["parsed"] = {}
-                        codec_info["parsed"]["packets"] = []
+                        if "payload" in codec_info:
+                            buf = Buf(bytes.fromhex(codec_info["payload"]))
+                            codec_info["parsed"] = {}
+                            codec_info["parsed"]["packets"] = []
 
-                        for offset, length in FFMpreg.find_start_codes(buf):
-                            buf.seek(offset)
-                            buf.pasunit(length)
+                            for offset, length in FFMpreg.find_start_codes(buf):
+                                buf.seek(offset)
+                                buf.pasunit(length)
 
-                            codec_info["parsed"]["packets"].append(FFMpreg.read_mpeg2_packet(buf))
+                                codec_info["parsed"]["packets"].append(FFMpreg.read_mpeg2_packet(buf, state=state))
 
-                            buf.sapunit()
+                                buf.sapunit()
                     case "mpeg4p2":
-                        buf = Buf(bytes.fromhex(codec_info["payload"]))
-                        codec_info["parsed"] = {}
-                        codec_info["parsed"]["packets"] = []
+                        if "payload" in codec_info:
+                            buf = Buf(bytes.fromhex(codec_info["payload"]))
+                            codec_info["parsed"] = {}
+                            codec_info["parsed"]["packets"] = []
 
-                        for offset, length in FFMpreg.find_start_codes(buf):
-                            buf.seek(offset)
-                            buf.pasunit(length)
+                            for offset, length in FFMpreg.find_start_codes(buf):
+                                buf.seek(offset)
+                                buf.pasunit(length)
 
-                            codec_info["parsed"]["packets"].append(FFMpreg.read_mpeg4p2_packet(buf))
+                                codec_info["parsed"]["packets"].append(FFMpreg.read_mpeg4p2_packet(buf, state=state))
 
-                            buf.sapunit()
+                                buf.sapunit()
 
                 data["samples"] = {}
 
@@ -1948,7 +1975,7 @@ class IsoModule(module.RuminantModule):
                                     self.buf.seek(offset)
                                     self.buf.pasunit(length)
 
-                                    data["samples"][index].append(FFMpreg.read_mpeg2_packet(self.buf))
+                                    data["samples"][index].append(FFMpreg.read_mpeg2_packet(self.buf, state=state))
 
                                     self.buf.sapunit()
                             case "dts":
@@ -1963,7 +1990,7 @@ class IsoModule(module.RuminantModule):
                                     self.buf.seek(offset)
                                     self.buf.pasunit(length)
 
-                                    data["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf))
+                                    data["samples"][index].append(FFMpreg.read_mpeg4p2_packet(self.buf, state=state))
 
                                     self.buf.sapunit()
                             case _:
@@ -2004,25 +2031,26 @@ class IsoModule(module.RuminantModule):
 
         return data
 
-    def process_heif_picture(self, codec, picture):
+    def process_heif_picture(self, codec, picture) -> None:
+        state: dict = {}
         # BOOK New MP4 HEIF handler
         match codec:
             case "av1C":
                 picture["obus"] = []
                 while picture["buf"].available():
-                    picture["obus"].append(FFMpreg.read_av1_obu(picture["buf"]))
+                    picture["obus"].append(FFMpreg.read_av1_obu(picture["buf"], state=state))
             case "hvcC":
                 picture["nals"] = []
                 while picture["buf"].available():
-                    picture["nals"].append(FFMpreg.read_h265_nalu(picture["buf"]))
+                    picture["nals"].append(FFMpreg.read_h265_nalu(picture["buf"], state=state))
             case "avcC":
                 picture["nals"] = []
                 while picture["buf"].available():
-                    picture["nals"].append(FFMpreg.read_h264_nalu(picture["buf"]))
+                    picture["nals"].append(FFMpreg.read_h264_nalu(picture["buf"], state=state))
             case "vvcC":
                 picture["nals"] = []
                 while picture["buf"].available():
-                    picture["nals"].append(FFMpreg.read_h266_nalu(picture["buf"]))
+                    picture["nals"].append(FFMpreg.read_h266_nalu(picture["buf"], state=state))
 
         del picture["buf"]
 

@@ -1151,6 +1151,86 @@ class FFMpreg(object):
         return nal
 
     @staticmethod
+    def read_h265_st_ref_pic_set(
+        buf: Buf, st_rps_idx: int, num_short_term_ref_pic_sets: int, num_delta_pocs: list[int]
+    ) -> dict:
+        rps: dict = {}
+        inter_pred = 0
+        if st_rps_idx != 0:
+            inter_pred = buf.rb(1)
+        rps["inter-ref-pic-set-prediction-flag"] = inter_pred
+
+        if inter_pred:
+            delta_idx_minus1 = 0
+            if st_rps_idx == num_short_term_ref_pic_sets:
+                delta_idx_minus1 = buf.rue()
+                rps["delta-idx-minus-one"] = delta_idx_minus1
+            ref_rps_idx = st_rps_idx - (delta_idx_minus1 + 1)
+            rps["delta-rps-sign"] = buf.rb(1)
+            rps["abs-delta-rps-minus-one"] = buf.rue()
+            ref_count = num_delta_pocs[ref_rps_idx] if 0 <= ref_rps_idx < len(num_delta_pocs) else 0
+            used_by_curr = []
+            use_delta = []
+            for _ in range(0, ref_count + 1):
+                u_curr = buf.rb(1)
+                used_by_curr.append(u_curr)
+                u_delta = 0 if u_curr else buf.rb(1)
+                use_delta.append(u_delta)
+            rps["used-by-curr-pic-flag"] = used_by_curr
+            rps["use-delta-flag"] = use_delta
+            rps["num-delta-pocs"] = sum(1 for k in range(0, ref_count + 1) if used_by_curr[k] or use_delta[k])
+        else:
+            num_neg = buf.rue()
+            num_pos = buf.rue()
+            rps["num-negative-pics"] = num_neg
+            rps["num-positive-pics"] = num_pos
+            rps["num-delta-pocs"] = num_neg + num_pos
+            rps["delta-poc-s0-minus-one"] = []
+            rps["used-by-curr-pic-s0-flag"] = []
+            for _ in range(0, num_neg):
+                rps["delta-poc-s0-minus-one"].append(buf.rue())
+                rps["used-by-curr-pic-s0-flag"].append(buf.rb(1))
+            rps["delta-poc-s1-minus-one"] = []
+            rps["used-by-curr-pic-s1-flag"] = []
+            for _ in range(0, num_pos):
+                rps["delta-poc-s1-minus-one"].append(buf.rue())
+                rps["used-by-curr-pic-s1-flag"].append(buf.rb(1))
+
+        return rps
+
+    @staticmethod
+    def read_h265_pred_weight_table(
+        buf: Buf, slice_type: int, chroma_array_type: int, num_ref_l0: int, num_ref_l1: int
+    ) -> dict:
+        wt: dict = {}
+        wt["luma-log2-weight-denom"] = buf.rue()
+        if chroma_array_type != 0:
+            wt["delta-chroma-log2-weight-denom"] = buf.rse()
+
+        def read_list(count: int) -> dict:
+            entry: dict = {}
+            luma_flags = [buf.rb(1) for _ in range(0, count + 1)]
+            entry["luma-weight-flags"] = luma_flags
+            chroma_flags = [buf.rb(1) for _ in range(0, count + 1)] if chroma_array_type != 0 else [0] * (count + 1)
+            if chroma_array_type != 0:
+                entry["chroma-weight-flags"] = chroma_flags
+            entry["entries"] = []
+            for i in range(0, count + 1):
+                item: dict = {}
+                if luma_flags[i]:
+                    item["delta-luma-weight"] = buf.rse()
+                    item["luma-offset"] = buf.rse()
+                if chroma_flags[i]:
+                    item["chroma"] = [{"delta-weight": buf.rse(), "delta-offset": buf.rse()} for _ in range(0, 2)]
+                entry["entries"].append(item)
+            return entry
+
+        wt["l0"] = read_list(num_ref_l0)
+        if slice_type == 0:  # B slice
+            wt["l1"] = read_list(num_ref_l1)
+        return wt
+
+    @staticmethod
     def read_h265_nalu(buf: Buf, state={}) -> dict:
         """Read a H.265 NAL unit"""
         nal = {}
@@ -1160,14 +1240,22 @@ class FFMpreg(object):
 
         nal["length"] = buf.available()
         nal["forbidden-zero-bit"] = buf.rb(1)
+        unit_type_raw = buf.rb(6)
         nal["unit-type"] = utils.unraw(
-            buf.rb(6),
+            unit_type_raw,
             1,
             FFMpreg.H265_NAL_UNIT_TYPES,
             True,
         )
         nal["nuh-layer-id"] = buf.rb(6)
         nal["nuh-temporal-id-plus-one"] = buf.rb(3)
+
+        if "vps" not in state:
+            state["vps"] = {}
+        if "sps" not in state:
+            state["sps"] = {}
+        if "pps" not in state:
+            state["pps"] = {}
 
         # BOOK New FFMpreg H.265 NAL
         match nal["unit-type"]:
@@ -1187,7 +1275,10 @@ class FFMpreg(object):
                             0x01: "pic_timing",
                             0x04: "user_data_registered_itu_t_t35",
                             0x05: "user_data_unregistered",
+                            0x06: "recovery_point",
                             0x80: "structure_of_picture_info",
+                            0x81: "active_parameter_sets",
+                            0x84: "decoded_picture_hash",
                             0x89: "mastering_display_colour_volume",
                             0x90: "content_light_level_info",
                         },
@@ -1206,6 +1297,13 @@ class FFMpreg(object):
                                     sei["string"] = buf.rs(buf.unit)
                                 case _:
                                     sei["payload"] = buf.rh(buf.unit)
+                        case "recovery_point":
+                            sei["recovery-poc-cnt"] = buf.rse()
+                            sei["exact-match-flag"] = buf.rb(1)
+                            sei["broken-link-flag"] = buf.rb(1)
+                        case "decoded_picture_hash":
+                            sei["hash-type"] = utils.unraw(buf.ru8(), 1, {0: "MD5", 1: "CRC", 2: "Checksum"}, True)
+                            sei["payload"] = buf.rh(max(0, (buf.unit if buf.unit is not None else buf.available())))
                         case "mastering_display_colour_volume":
                             sei["display-primaries"] = [(buf.ru16(), buf.ru16()) for i in range(0, 3)]
                             sei["white-point"] = (buf.ru16(), buf.ru16())
@@ -1218,12 +1316,15 @@ class FFMpreg(object):
                             sei["payload"] = buf.rh(min(buf.unit if buf.unit is not None else 2**64, buf.available()))
                             sei["unknown"] = True
 
+                    buf.align()
                     buf.sapunit()
 
                     nal["seis"].append(sei)
             case "AUD_NUT":
                 nal["pic-type"] = utils.unraw(buf.rb(3), 1, {0x00: "I", 0x01: "P/I", 0x02: "B/P/I"}, True)
                 buf.align()
+            case "EOS_NUT" | "EOB_NUT" | "FD_NUT":
+                pass
             case "VPS_NUT":
                 nal["video-parameter-set-id"] = buf.rb(4)
                 nal["base-layer-internal-flag"] = buf.rb(1)
@@ -1282,6 +1383,9 @@ class FFMpreg(object):
                     nal["extension-data-flag"] = i >> 1
 
                 buf.align()
+                state["vps"][nal["video-parameter-set-id"]] = {
+                    "max-sub-layers-minus-one": nal["max-sub-layers-minus-one"],
+                }
             case "SPS_NUT":
                 nal["sps-video-parameter-set-id"] = buf.rb(4)
                 nal["sps-max-sub-layers-minus-one"] = buf.rb(3)
@@ -1470,6 +1574,26 @@ class FFMpreg(object):
                     nal["cabac-bypass-alignment-enabled-flag"] = buf.rb(1)
                 if nal.get("sps-multilayer-extension-flag"):
                     nal["inter-view-mv-vert-constraint-flag"] = buf.rb(1)
+                ctb_log2_size_y = (
+                    nal["log2-min-luma-coding-block-size-minus3"] + 3 + nal["log2-diff-max-min-luma-coding-block-size"]
+                )
+                ctb_size_y = 1 << ctb_log2_size_y
+                pic_width_in_ctbs_y = (nal["pic-width-in-luma-samples"] + ctb_size_y - 1) // ctb_size_y
+                pic_height_in_ctbs_y = (nal["pic-height-in-luma-samples"] + ctb_size_y - 1) // ctb_size_y
+                sep_colour = nal.get("separate-colour-plane-flag", 0)
+                state["sps"][nal["sps-seq-parameter-set-id"]] = {
+                    "chroma-format-idc": nal["chroma-format-idc"],
+                    "separate-colour-plane-flag": sep_colour,
+                    "chroma-array-type": 0 if sep_colour else nal["chroma-format-idc"],
+                    "pic-size-in-ctbs-y": pic_width_in_ctbs_y * pic_height_in_ctbs_y,
+                    "log2-max-pic-order-cnt-lsb-minus-four": nal["log2-max-pic-order-cnt-lsb-minus-four"],
+                    "sample-adaptive-offset-enabled-flag": nal["sample-adaptive-offset-enabled-flag"],
+                    "num-short-term-ref-pic-sets": nal["num-short-term-ref-pic-sets"],
+                    "num-delta-pocs": num_delta_pocs,
+                    "long-term-ref-pics-present-flag": nal["long-term-ref-pics-present-flag"],
+                    "num-long-term-ref-pics-sps": nal.get("num-long-term-ref-pics-sps", 0),
+                    "sps-temporal-mvp-enabled-flag": nal["sps-temporal-mvp-enabled-flag"],
+                }
             case "PPS_NUT":
                 nal["pps-pic-parameter-set-id"] = buf.rue()
                 nal["pps-seq-parameter-set-id"] = buf.rue()
@@ -1638,11 +1762,273 @@ class FFMpreg(object):
                                                     nal["res-coeff-s"].setdefault(idx_shift_y, {}).setdefault(
                                                         idx_cb, {}
                                                     ).setdefault(idx_cr, {}).setdefault(j, {})[c] = buf.rb(1)
+                state["pps"][nal["pps-pic-parameter-set-id"]] = {
+                    "sps-id": nal["pps-seq-parameter-set-id"],
+                    "dependent-slice-segments-enabled-flag": nal["dependent-slice-segments-enabled-flag"],
+                    "output-flag-present-flag": nal["output-flag-present-flag"],
+                    "num-extra-slice-header-bits": nal["num-extra-slice-header-bits"],
+                    "cabac-init-present-flag": nal["cabac-init-present-flag"],
+                    "num-ref-idx-l0-default-active-minus-one": nal["num-ref-idx-l0-default-active-minus-one"],
+                    "num-ref-idx-l1-default-active-minus-one": nal["num-ref-idx-l1-default-active-minus-one"],
+                    "pps-slice-chroma-qp-offsets-present-flag": nal["pps-slice-chroma-qp-offsets-present-flag"],
+                    "weighted-pred-flag": nal["weighted-pred-flag"],
+                    "weighted-bipred-flag": nal["weighted-bipred-flag"],
+                    "tiles-enabled-flag": nal["tiles-enabled-flag"],
+                    "entropy-coding-sync-enabled-flag": nal["entropy-coding-sync-enabled-flag"],
+                    "pps-loop-filter-across-slices-enabled-flag": nal["pps-loop-filter-across-slices-enabled-flag"],
+                    "deblocking-filter-control-present-flag": nal["deblocking-filter-control-present-flag"],
+                    "deblocking-filter-override-enabled-flag": nal.get("deblocking-filter-override-enabled-flag", 0),
+                    "pps-deblocking-filter-disabled-flag": nal.get("pps-deblocking-filter-disabled-flag", 0),
+                    "lists-modification-present-flag": nal["lists-modification-present-flag"],
+                    "slice-segment-header-extension-present-flag": nal["slice-segment-header-extension-present-flag"],
+                    "chroma-qp-offset-list-enabled-flag": nal.get("chroma-qp-offset-list-enabled-flag", 0),
+                }
+            case (
+                "TRAIL_N"
+                | "TRAIL_R"
+                | "TSA_N"
+                | "TSA_R"
+                | "STSA_N"
+                | "STSA_R"
+                | "RADL_N"
+                | "RADL_R"
+                | "RASL_N"
+                | "RASL_R"
+                | "BLA_W_LP"
+                | "BLA_W_RADL"
+                | "BLA_N_LP"
+                | "IDR_W_RADL"
+                | "IDR_N_LP"
+                | "CRA_NUT"
+            ):
+                nal["first-slice-segment-in-pic-flag"] = buf.rb(1)
+                if 16 <= unit_type_raw <= 23:
+                    nal["no-output-of-prior-pics-flag"] = buf.rb(1)
+                pps_id = buf.rue()
+                nal["slice-pic-parameter-set-id"] = pps_id
+                pps = state["pps"].get(pps_id)
+                sps = state["sps"].get(pps["sps-id"]) if pps else None
+                if pps and sps:
+                    dependent = 0
+                    if not nal["first-slice-segment-in-pic-flag"]:
+                        if pps["dependent-slice-segments-enabled-flag"]:
+                            dependent = buf.rb(1)
+                            nal["dependent-slice-segment-flag"] = dependent
+                        addr_bits = (sps["pic-size-in-ctbs-y"] - 1).bit_length() if sps["pic-size-in-ctbs-y"] > 1 else 0
+                        if addr_bits:
+                            nal["slice-segment-address"] = buf.rb(addr_bits)
+
+                    if not dependent:
+                        if pps["num-extra-slice-header-bits"]:
+                            nal["slice-reserved-flags"] = buf.rb(pps["num-extra-slice-header-bits"])
+                        slice_type_raw = buf.rue()
+                        nal["slice-type"] = utils.unraw(slice_type_raw, 1, {0: "B", 1: "P", 2: "I"}, True)
+                        if pps["output-flag-present-flag"]:
+                            nal["pic-output-flag"] = buf.rb(1)
+                        if sps["separate-colour-plane-flag"]:
+                            nal["colour-plane-id"] = buf.rb(2)
+                        slice_temporal_mvp = 0
+                        if unit_type_raw not in (19, 20):  # not IDR_W_RADL / IDR_N_LP
+                            poc_bits = sps["log2-max-pic-order-cnt-lsb-minus-four"] + 4
+                            nal["slice-pic-order-cnt-lsb"] = buf.rb(poc_bits)
+                            st_sps_flag = buf.rb(1)
+                            nal["short-term-ref-pic-set-sps-flag"] = st_sps_flag
+                            if not st_sps_flag:
+                                nal["short-term-ref-pic-set"] = FFMpreg.read_h265_st_ref_pic_set(
+                                    buf,
+                                    sps["num-short-term-ref-pic-sets"],
+                                    sps["num-short-term-ref-pic-sets"],
+                                    sps["num-delta-pocs"],
+                                )
+                            elif sps["num-short-term-ref-pic-sets"] > 1:
+                                idx_bits = (sps["num-short-term-ref-pic-sets"] - 1).bit_length()
+                                nal["short-term-ref-pic-set-idx"] = buf.rb(idx_bits)
+                            if sps["long-term-ref-pics-present-flag"]:
+                                num_lt_sps = buf.rue() if sps["num-long-term-ref-pics-sps"] > 0 else 0
+                                num_lt_pics = buf.rue()
+                                nal["num-long-term-sps"] = num_lt_sps
+                                nal["num-long-term-pics"] = num_lt_pics
+                                lt_entries = []
+                                for i in range(0, num_lt_sps + num_lt_pics):
+                                    entry: dict = {}
+                                    if i < num_lt_sps:
+                                        if sps["num-long-term-ref-pics-sps"] > 1:
+                                            entry["lt-idx-sps"] = buf.rb((sps["num-long-term-ref-pics-sps"] - 1).bit_length())
+                                    else:
+                                        entry["poc-lsb-lt"] = buf.rb(poc_bits)
+                                        entry["used-by-curr-pic-lt-flag"] = buf.rb(1)
+                                    entry["delta-poc-msb-present-flag"] = buf.rb(1)
+                                    if entry["delta-poc-msb-present-flag"]:
+                                        entry["delta-poc-msb-cycle-lt"] = buf.rue()
+                                    lt_entries.append(entry)
+                                nal["long-term-pics"] = lt_entries
+                            if sps["sps-temporal-mvp-enabled-flag"]:
+                                slice_temporal_mvp = buf.rb(1)
+                                nal["slice-temporal-mvp-enabled-flag"] = slice_temporal_mvp
+                        sao_luma = 0
+                        sao_chroma = 0
+                        if sps["sample-adaptive-offset-enabled-flag"]:
+                            sao_luma = buf.rb(1)
+                            nal["slice-sao-luma-flag"] = sao_luma
+                            if sps["chroma-array-type"] != 0:
+                                sao_chroma = buf.rb(1)
+                                nal["slice-sao-chroma-flag"] = sao_chroma
+                        if slice_type_raw in (0, 1):
+                            num_ref_l0 = pps["num-ref-idx-l0-default-active-minus-one"]
+                            num_ref_l1 = pps["num-ref-idx-l1-default-active-minus-one"]
+                            override = buf.rb(1)
+                            nal["num-ref-idx-active-override-flag"] = override
+                            if override:
+                                num_ref_l0 = buf.rue()
+                                nal["num-ref-idx-l0-active-minus-one"] = num_ref_l0
+                                if slice_type_raw == 0:
+                                    num_ref_l1 = buf.rue()
+                                    nal["num-ref-idx-l1-active-minus-one"] = num_ref_l1
+                            if not pps["lists-modification-present-flag"]:
+                                if slice_type_raw == 0:
+                                    nal["mvd-l1-zero-flag"] = buf.rb(1)
+                                if pps["cabac-init-present-flag"]:
+                                    nal["cabac-init-flag"] = buf.rb(1)
+                                if slice_temporal_mvp:
+                                    col_l0 = buf.rb(1) if slice_type_raw == 0 else 1
+                                    if slice_type_raw == 0:
+                                        nal["collocated-from-l0-flag"] = col_l0
+                                    if (col_l0 and num_ref_l0 > 0) or (not col_l0 and num_ref_l1 > 0):
+                                        nal["collocated-ref-idx"] = buf.rue()
+                                if (pps["weighted-pred-flag"] and slice_type_raw == 1) or (
+                                    pps["weighted-bipred-flag"] and slice_type_raw == 0
+                                ):
+                                    nal["pred-weight-table"] = FFMpreg.read_h265_pred_weight_table(
+                                        buf, slice_type_raw, sps["chroma-array-type"], num_ref_l0, num_ref_l1
+                                    )
+                                nal["five-minus-max-num-merge-cand"] = buf.rue()
+                        if not pps["lists-modification-present-flag"] or slice_type_raw == 2:
+                            nal["slice-qp-delta"] = buf.rse()
+                            if pps["pps-slice-chroma-qp-offsets-present-flag"]:
+                                nal["slice-cb-qp-offset"] = buf.rse()
+                                nal["slice-cr-qp-offset"] = buf.rse()
+                            if pps["chroma-qp-offset-list-enabled-flag"]:
+                                nal["cu-chroma-qp-offset-enabled-flag"] = buf.rb(1)
+                            deblock_disabled = pps["pps-deblocking-filter-disabled-flag"]
+                            if pps["deblocking-filter-override-enabled-flag"]:
+                                override = buf.rb(1)
+                                nal["deblocking-filter-override-flag"] = override
+                                if override:
+                                    deblock_disabled = buf.rb(1)
+                                    nal["slice-deblocking-filter-disabled-flag"] = deblock_disabled
+                                    if not deblock_disabled:
+                                        nal["slice-beta-offset-div2"] = buf.rse()
+                                        nal["slice-tc-offset-div2"] = buf.rse()
+                            if pps["pps-loop-filter-across-slices-enabled-flag"] and (
+                                sao_luma or sao_chroma or not deblock_disabled
+                            ):
+                                nal["slice-loop-filter-across-slices-enabled-flag"] = buf.rb(1)
 
             case _:
                 nal["unknown"] = True
 
         return nal
+
+    @staticmethod
+    def read_h266_profile_tier_level(buf: Buf, profile_tier_present_flag: int, max_num_sub_layers_minus1: int) -> dict:
+        ptl: dict = {}
+        if profile_tier_present_flag:
+            ptl["general-profile-idc"] = buf.rb(7)
+            ptl["general-tier-flag"] = buf.rb(1)
+        ptl["general-level-idc"] = buf.rb(8)
+        ptl["frame-only-constraint-flag"] = buf.rb(1)
+        ptl["multilayer-enabled-flag"] = buf.rb(1)
+        if profile_tier_present_flag:
+            # general_constraints_info()
+            gci: dict = {}
+            gci["present-flag"] = buf.rb(1)
+            if gci["present-flag"]:
+                gci["intra-only-constraint-flag"] = buf.rb(1)
+                gci["all-layers-independent-constraint-flag"] = buf.rb(1)
+                gci["one-au-only-constraint-flag"] = buf.rb(1)
+                gci["sixteen-minus-max-bitdepth-constraint-idc"] = buf.rb(4)
+                gci["three-minus-max-chroma-format-constraint-idc"] = buf.rb(2)
+                gci["no-mixed-nalu-types-in-pic-constraint-flag"] = buf.rb(1)
+                gci["no-trail-constraint-flag"] = buf.rb(1)
+                gci["no-stsa-constraint-flag"] = buf.rb(1)
+                gci["no-rasl-constraint-flag"] = buf.rb(1)
+                gci["no-radl-constraint-flag"] = buf.rb(1)
+                gci["no-idr-constraint-flag"] = buf.rb(1)
+                gci["no-cra-constraint-flag"] = buf.rb(1)
+                gci["no-gdr-constraint-flag"] = buf.rb(1)
+                gci["no-aps-constraint-flag"] = buf.rb(1)
+                gci["no-idr-rpl-constraint-flag"] = buf.rb(1)
+                gci["one-tile-per-pic-constraint-flag"] = buf.rb(1)
+                gci["pic-header-in-slice-header-constraint-flag"] = buf.rb(1)
+                gci["one-slice-per-pic-constraint-flag"] = buf.rb(1)
+                gci["no-rectangular-slice-constraint-flag"] = buf.rb(1)
+                gci["one-slice-per-subpic-constraint-flag"] = buf.rb(1)
+                gci["no-subpic-info-constraint-flag"] = buf.rb(1)
+                gci["three-minus-max-log2-ctu-size-constraint-idc"] = buf.rb(2)
+                gci["no-partition-constraints-override-constraint-flag"] = buf.rb(1)
+                gci["no-mtt-constraint-flag"] = buf.rb(1)
+                gci["no-qtbtt-dual-tree-intra-constraint-flag"] = buf.rb(1)
+                gci["no-palette-constraint-flag"] = buf.rb(1)
+                gci["no-ibc-constraint-flag"] = buf.rb(1)
+                gci["no-isp-constraint-flag"] = buf.rb(1)
+                gci["no-mrl-constraint-flag"] = buf.rb(1)
+                gci["no-mip-constraint-flag"] = buf.rb(1)
+                gci["no-cclm-constraint-flag"] = buf.rb(1)
+                gci["no-ref-pic-resampling-constraint-flag"] = buf.rb(1)
+                gci["no-res-change-in-clvs-constraint-flag"] = buf.rb(1)
+                gci["no-weighted-prediction-constraint-flag"] = buf.rb(1)
+                gci["no-ref-wraparound-constraint-flag"] = buf.rb(1)
+                gci["no-temporal-mvp-constraint-flag"] = buf.rb(1)
+                gci["no-sbtmvp-constraint-flag"] = buf.rb(1)
+                gci["no-amvr-constraint-flag"] = buf.rb(1)
+                gci["no-bdof-constraint-flag"] = buf.rb(1)
+                gci["no-smvd-constraint-flag"] = buf.rb(1)
+                gci["no-dmvr-constraint-flag"] = buf.rb(1)
+                gci["no-mmvd-constraint-flag"] = buf.rb(1)
+                gci["no-affine-motion-constraint-flag"] = buf.rb(1)
+                gci["no-prof-constraint-flag"] = buf.rb(1)
+                gci["no-bcw-constraint-flag"] = buf.rb(1)
+                gci["no-ciip-constraint-flag"] = buf.rb(1)
+                gci["no-gpm-constraint-flag"] = buf.rb(1)
+                gci["no-luma-transform-size-64-constraint-flag"] = buf.rb(1)
+                gci["no-transform-skip-constraint-flag"] = buf.rb(1)
+                gci["no-bdpcm-constraint-flag"] = buf.rb(1)
+                gci["no-mts-constraint-flag"] = buf.rb(1)
+                gci["no-lfnst-constraint-flag"] = buf.rb(1)
+                gci["no-joint-cbcr-constraint-flag"] = buf.rb(1)
+                gci["no-sbt-constraint-flag"] = buf.rb(1)
+                gci["no-act-constraint-flag"] = buf.rb(1)
+                gci["no-explicit-scaling-list-constraint-flag"] = buf.rb(1)
+                gci["no-dep-quant-constraint-flag"] = buf.rb(1)
+                gci["no-sign-data-hiding-constraint-flag"] = buf.rb(1)
+                gci["no-cu-qp-delta-constraint-flag"] = buf.rb(1)
+                gci["no-chroma-qp-offset-constraint-flag"] = buf.rb(1)
+                gci["no-sao-constraint-flag"] = buf.rb(1)
+                gci["no-alf-constraint-flag"] = buf.rb(1)
+                gci["no-ccalf-constraint-flag"] = buf.rb(1)
+                gci["no-lmcs-constraint-flag"] = buf.rb(1)
+                gci["no-ladf-constraint-flag"] = buf.rb(1)
+                gci["no-virtual-boundaries-constraint-flag"] = buf.rb(1)
+                num_sub_bytes = buf.rb(8)
+                gci["num-reserved-bits"] = num_sub_bytes
+                for _ in range(0, num_sub_bytes):
+                    buf.rb(1)
+            buf.align()
+            ptl["general-constraints-info"] = gci
+        sub_layer_level_present = [buf.rb(1) for _ in range(0, max_num_sub_layers_minus1)]
+        if max_num_sub_layers_minus1 > 0:
+            for _ in range(max_num_sub_layers_minus1, 8):
+                buf.rb(1)
+        sub_layer_levels = []
+        for i in range(0, max_num_sub_layers_minus1):
+            if sub_layer_level_present[i]:
+                sub_layer_levels.append(buf.rb(8))
+        if sub_layer_levels:
+            ptl["sublayer-level-idc"] = sub_layer_levels
+        if profile_tier_present_flag:
+            num_sub_profiles = buf.rb(8)
+            ptl["sub-profile-idc"] = [buf.rb(32) for _ in range(0, num_sub_profiles)]
+        return ptl
 
     @staticmethod
     def read_h266_nalu(buf: Buf, state={}) -> dict:
@@ -1659,11 +2045,138 @@ class FFMpreg(object):
         nal["unit-type"] = utils.unraw(buf.rb(5), 1, FFMpreg.H266_NAL_UNIT_TYPES, True)
         nal["nuh-temporal-id-plus-one"] = buf.rb(3)
 
+        if "vps" not in state:
+            state["vps"] = {}
+        if "sps" not in state:
+            state["sps"] = {}
+        if "pps" not in state:
+            state["pps"] = {}
+
         # BOOK New FFMpreg H.266 NAL
         match nal["unit-type"]:
             case "AUD_NUT":
                 nal["irap-or-gdr-flag"] = buf.rb(1)
                 nal["pic-type"] = utils.unraw(buf.rb(3), 1, {0x00: "I", 0x01: "P/I", 0x02: "B/P/I"}, True)
+            case "EOS_NUT" | "EOB_NUT" | "FD_NUT":
+                pass
+            case "OPI_NUT":
+                nal["ols-info-present-flag"] = buf.rb(1)
+                nal["htid-info-present-flag"] = buf.rb(1)
+                if nal["ols-info-present-flag"]:
+                    nal["ols-idx"] = buf.rue()
+                if nal["htid-info-present-flag"]:
+                    nal["htid-plus1"] = buf.rb(3)
+                nal["extension-flag"] = buf.rb(1)
+            case "VPS_NUT":
+                nal["vps-id"] = buf.rb(4)
+                nal["max-layers-minus1"] = buf.rb(6)
+                nal["max-sublayers-minus1"] = buf.rb(3)
+                if nal["max-layers-minus1"] > 0 and nal["max-sublayers-minus1"] > 0:
+                    nal["default-ptl-dpb-hrd-max-tid-flag"] = buf.rb(1)
+                if nal["max-layers-minus1"] > 0:
+                    nal["all-independent-layers-flag"] = buf.rb(1)
+                state["vps"][nal["vps-id"]] = {
+                    "max-layers-minus1": nal["max-layers-minus1"],
+                    "max-sublayers-minus1": nal["max-sublayers-minus1"],
+                }
+            case "SPS_NUT":
+                nal["sps-id"] = buf.rb(4)
+                nal["vps-id"] = buf.rb(4)
+                nal["max-sublayers-minus1"] = buf.rb(3)
+                nal["chroma-format-idc"] = buf.rb(2)
+                nal["log2-ctu-size-minus5"] = buf.rb(2)
+                nal["ptl-dpb-hrd-params-present-flag"] = buf.rb(1)
+                if nal["ptl-dpb-hrd-params-present-flag"]:
+                    nal["profile-tier-level"] = FFMpreg.read_h266_profile_tier_level(buf, 1, nal["max-sublayers-minus1"])
+                nal["gdr-enabled-flag"] = buf.rb(1)
+                nal["ref-pic-resampling-enabled-flag"] = buf.rb(1)
+                if nal["ref-pic-resampling-enabled-flag"]:
+                    nal["res-change-in-clvs-allowed-flag"] = buf.rb(1)
+                nal["pic-width-max-in-luma-samples"] = buf.rue()
+                nal["pic-height-max-in-luma-samples"] = buf.rue()
+                nal["conformance-window-flag"] = buf.rb(1)
+                if nal["conformance-window-flag"]:
+                    nal["conf-win-left-offset"] = buf.rue()
+                    nal["conf-win-right-offset"] = buf.rue()
+                    nal["conf-win-top-offset"] = buf.rue()
+                    nal["conf-win-bottom-offset"] = buf.rue()
+                state["sps"][nal["sps-id"]] = {
+                    "vps-id": nal["vps-id"],
+                    "chroma-format-idc": nal["chroma-format-idc"],
+                    "log2-ctu-size-minus5": nal["log2-ctu-size-minus5"],
+                    "pic-width-max-in-luma-samples": nal["pic-width-max-in-luma-samples"],
+                    "pic-height-max-in-luma-samples": nal["pic-height-max-in-luma-samples"],
+                }
+            case "PPS_NUT":
+                nal["pps-id"] = buf.rb(6)
+                nal["sps-id"] = buf.rb(4)
+                nal["mixed-nalu-types-in-pic-flag"] = buf.rb(1)
+                nal["pic-width-in-luma-samples"] = buf.rue()
+                nal["pic-height-in-luma-samples"] = buf.rue()
+                nal["conformance-window-flag"] = buf.rb(1)
+                if nal["conformance-window-flag"]:
+                    nal["conf-win-left-offset"] = buf.rue()
+                    nal["conf-win-right-offset"] = buf.rue()
+                    nal["conf-win-top-offset"] = buf.rue()
+                    nal["conf-win-bottom-offset"] = buf.rue()
+                nal["scaling-window-explicit-signalling-flag"] = buf.rb(1)
+                if nal["scaling-window-explicit-signalling-flag"]:
+                    nal["scaling-win-left-offset"] = buf.rse()
+                    nal["scaling-win-right-offset"] = buf.rse()
+                    nal["scaling-win-top-offset"] = buf.rse()
+                    nal["scaling-win-bottom-offset"] = buf.rse()
+                nal["output-flag-present-flag"] = buf.rb(1)
+                nal["no-pic-partition-flag"] = buf.rb(1)
+                nal["subpic-id-mapping-present-flag"] = buf.rb(1)
+                state["pps"][nal["pps-id"]] = {
+                    "sps-id": nal["sps-id"],
+                    "pic-width-in-luma-samples": nal["pic-width-in-luma-samples"],
+                    "pic-height-in-luma-samples": nal["pic-height-in-luma-samples"],
+                    "output-flag-present-flag": nal["output-flag-present-flag"],
+                    "no-pic-partition-flag": nal["no-pic-partition-flag"],
+                }
+            case "PREFIX_SEI_NUT" | "SUFFIX_SEI_NUT":
+                nal["seis"] = []
+                while buf.available() > 1:
+                    typ = buf.rxu()
+                    length = buf.rxu()
+                    sei: dict = {
+                        "type": utils.unraw(
+                            typ,
+                            1,
+                            {
+                                0x00: "buffering_period",
+                                0x01: "pic_timing",
+                                0x04: "user_data_registered_itu_t_t35",
+                                0x05: "user_data_unregistered",
+                                0x89: "mastering_display_colour_volume",
+                                0x90: "content_light_level_info",
+                            },
+                            True,
+                        ),
+                        "length": length,
+                    }
+                    buf.pasunit(length)
+                    match sei["type"]:
+                        case "user_data_unregistered":
+                            sei["uuid"] = buf.ruuid()
+                            sei["payload"] = buf.rh(buf.unit)
+                        case "mastering_display_colour_volume":
+                            sei["display-primaries"] = [(buf.ru16(), buf.ru16()) for _ in range(0, 3)]
+                            sei["white-point"] = (buf.ru16(), buf.ru16())
+                            sei["max-display-mastering-luminance"] = buf.ru32()
+                            sei["min-display-mastering-luminance"] = buf.ru32()
+                        case "content_light_level_info":
+                            sei["max-content-light-level"] = buf.ru16()
+                            sei["max-pic-average-light-level"] = buf.ru16()
+                        case _:
+                            sei["payload"] = buf.rh(min(buf.unit if buf.unit is not None else 2**64, buf.available()))
+                            sei["unknown"] = True
+                    buf.align()
+                    buf.sapunit()
+                    nal["seis"].append(sei)
+            case _:
+                nal["unknown"] = True
 
         return nal
 
@@ -1873,19 +2386,340 @@ class FFMpreg(object):
                 obu["film-grain-params-present"] = buf.rb(1)
 
                 buf.align()
-            case "TEMPORAL_DELIMITER":
+                state["seq"] = obu
+            case "TEMPORAL_DELIMITER" | "PADDING":
                 pass
+            case "METADATA":
+                obu["metadata-type"] = utils.unraw(
+                    buf.ruleb(),
+                    1,
+                    {
+                        1: "HDR_CLL",
+                        2: "HDR_MDCV",
+                        3: "SCALABILITY",
+                        4: "ITUT_T35",
+                        5: "TIMECODE",
+                    },
+                    True,
+                )
+                match obu["metadata-type"]:
+                    case "HDR_CLL":
+                        obu["max-cll"] = buf.rb(16)
+                        obu["max-fall"] = buf.rb(16)
+                    case "HDR_MDCV":
+                        obu["primaries"] = [(buf.rb(16), buf.rb(16)) for _ in range(0, 3)]
+                        obu["white-point"] = (buf.rb(16), buf.rb(16))
+                        obu["luminance-max"] = buf.rb(32)
+                        obu["luminance-min"] = buf.rb(32)
+                    case "ITUT_T35":
+                        country = buf.rb(8)
+                        obu["country-code"] = country
+                        if country == 0xff:
+                            obu["country-code-extension"] = buf.rb(8)
+                        obu["payload"] = buf.rh(max(0, buf.unit if buf.unit is not None else buf.available()))
+                    case "SCALABILITY":
+                        obu["scalability-mode-idc"] = buf.rb(8)
+                        if obu["scalability-mode-idc"] == 14:  # SCALABILITY_SS
+                            cnt_m1 = buf.rb(2)
+                            dim_flag = buf.rb(1)
+                            desc_flag = buf.rb(1)
+                            tgroup_flag = buf.rb(1)
+                            buf.rb(3)  # reserved
+                            obu["spatial-layers-cnt-minus-1"] = cnt_m1
+                            if dim_flag:
+                                obu["spatial-layer-dimensions"] = [
+                                    {"max-width": buf.rb(16), "max-height": buf.rb(16)} for _ in range(0, cnt_m1 + 1)
+                                ]
+                            if desc_flag:
+                                obu["spatial-layer-ref-ids"] = [buf.rb(8) for _ in range(0, cnt_m1 + 1)]
+                            if tgroup_flag:
+                                tg_size = buf.rb(8)
+                                groups = []
+                                for _ in range(0, tg_size):
+                                    g: dict = {
+                                        "temporal-id": buf.rb(3),
+                                        "temporal-switching-up-point": buf.rb(1),
+                                        "spatial-switching-up-point": buf.rb(1),
+                                    }
+                                    ref_cnt = buf.rb(3)
+                                    g["ref-pic-diffs"] = [buf.rb(8) for _ in range(0, ref_cnt)]
+                                    groups.append(g)
+                                obu["temporal-groups"] = groups
+                    case "TIMECODE":
+                        obu["counting-type"] = buf.rb(5)
+                        obu["full-timestamp-flag"] = buf.rb(1)
+                        obu["discontinuity-flag"] = buf.rb(1)
+                        obu["cnt-dropped-flag"] = buf.rb(1)
+                        obu["n-frames"] = buf.rb(9)
+                        if obu["full-timestamp-flag"]:
+                            obu["seconds"] = buf.rb(6)
+                            obu["minutes"] = buf.rb(6)
+                            obu["hours"] = buf.rb(5)
+                        elif buf.rb(1):
+                            obu["seconds"] = buf.rb(6)
+                            if buf.rb(1):
+                                obu["minutes"] = buf.rb(6)
+                                if buf.rb(1):
+                                    obu["hours"] = buf.rb(5)
+                        tlen = buf.rb(5)
+                        obu["time-offset-length"] = tlen
+                        if tlen > 0:
+                            obu["time-offset-value"] = buf.rb(tlen)
+                    case _:
+                        obu["unknown"] = True
+            case "FRAME_HEADER" | "REDUNDANT_FRAME_HEADER" | "FRAME":
+                seq = state.get("seq")
+                if seq is not None:
+                    reduced = seq.get("reduced-still-picture-header", 0)
+                    frame_id_present = seq.get("frame-id-numbers-present-flag", 0)
+                    id_len = (
+                        seq.get("additional-frame-id-length-minus-one", 0) + seq.get("delta-frame-id-length-minus-two", 0) + 3
+                        if frame_id_present
+                        else 0
+                    )
+                    if reduced:
+                        obu["show-existing-frame"] = 0
+                        obu["frame-type"] = "KEY_FRAME"
+                        frame_type_raw = 0
+                        obu["show-frame"] = 1
+                        obu["showable-frame"] = 0
+                        obu["error-resilient-mode"] = 1
+                    else:
+                        obu["show-existing-frame"] = buf.rb(1)
+                        if obu["show-existing-frame"]:
+                            obu["frame-to-show-map-idx"] = buf.rb(3)
+                            if seq.get("decoder-model-info-present-flag") and not seq.get("equal-picture-interval"):
+                                n_fpt = seq.get("frame-presentation-time-length-minus-one", 0) + 1
+                                obu["frame-presentation-time"] = buf.rb(n_fpt)
+                            if frame_id_present:
+                                obu["display-frame-id"] = buf.rb(id_len)
+                            buf.align()
+                            buf.sapunit()
+                            return obu
+
+                        frame_type_raw = buf.rb(2)
+                        obu["frame-type"] = utils.unraw(
+                            frame_type_raw,
+                            1,
+                            {0: "KEY_FRAME", 1: "INTER_FRAME", 2: "INTRA_ONLY_FRAME", 3: "SWITCH_FRAME"},
+                            True,
+                        )
+                        obu["show-frame"] = buf.rb(1)
+                        if (
+                            obu["show-frame"]
+                            and seq.get("decoder-model-info-present-flag")
+                            and not seq.get("equal-picture-interval")
+                        ):
+                            n_fpt = seq.get("frame-presentation-time-length-minus-one", 0) + 1
+                            obu["frame-presentation-time"] = buf.rb(n_fpt)
+                        obu["showable-frame"] = (frame_type_raw != 0) if obu["show-frame"] else buf.rb(1)
+                        obu["error-resilient-mode"] = (
+                            1 if (frame_type_raw == 3 or (frame_type_raw == 0 and obu["show-frame"])) else buf.rb(1)
+                        )
+
+                    frame_is_intra = frame_type_raw in (0, 2)
+                    obu["disable-cdf-update"] = buf.rb(1)
+                    if seq.get("seq-force-screen-content-tools", 2) == 2:
+                        obu["allow-screen-content-tools"] = buf.rb(1)
+                    else:
+                        obu["allow-screen-content-tools"] = seq.get("seq-force-screen-content-tools", 0)
+                    if obu["allow-screen-content-tools"]:
+                        if seq.get("seq-force-integer-mv", 2) == 2:
+                            obu["force-integer-mv"] = buf.rb(1)
+                        else:
+                            obu["force-integer-mv"] = seq.get("seq-force-integer-mv", 0)
+                    else:
+                        obu["force-integer-mv"] = 0
+                    if frame_is_intra:
+                        obu["force-integer-mv"] = 1
+                    if frame_id_present:
+                        obu["current-frame-id"] = buf.rb(id_len)
+                    if frame_type_raw == 3:
+                        obu["frame-size-override-flag"] = 1
+                    elif reduced:
+                        obu["frame-size-override-flag"] = 0
+                    else:
+                        obu["frame-size-override-flag"] = buf.rb(1)
+                    order_hint_bits = seq.get("order-hint-bits-minus-1", -1) + 1 if seq.get("enable-order-hint") else 0
+                    if order_hint_bits:
+                        obu["order-hint"] = buf.rb(order_hint_bits)
+                    if frame_is_intra or obu["error-resilient-mode"]:
+                        obu["primary-ref-frame"] = 7
+                    else:
+                        obu["primary-ref-frame"] = buf.rb(3)
+                    if seq.get("decoder-model-info-present-flag"):
+                        brt_present = buf.rb(1)
+                        obu["buffer-removal-time-present-flag"] = brt_present
+                        if brt_present:
+                            n_brt = seq.get("buffer-removal-time-length-minus-one", 0) + 1
+                            brts = []
+                            for op in seq.get("operating-points", []):
+                                if op.get("decoder-model-present-for-this-op"):
+                                    op_idc = op.get("operating-point-idc", 0)
+                                    in_t = (op_idc >> obu.get("temporal-id", 0)) & 1
+                                    in_s = (op_idc >> (obu.get("spatial-id", 0) + 8)) & 1
+                                    if op_idc == 0 or (in_t and in_s):
+                                        brts.append(buf.rb(n_brt))
+                            obu["buffer-removal-times"] = brts
+                    if frame_type_raw == 3 or (frame_type_raw == 0 and obu["show-frame"]):
+                        obu["refresh-frame-flags"] = 0xff
+                    else:
+                        obu["refresh-frame-flags"] = buf.rb(8)
+                    if (
+                        (not frame_is_intra or obu["refresh-frame-flags"] != 0xff)
+                        and obu["error-resilient-mode"]
+                        and order_hint_bits
+                    ):
+                        obu["ref-order-hint"] = [buf.rb(order_hint_bits) for _ in range(0, 8)]
+                    if frame_is_intra:
+                        if obu["frame-size-override-flag"]:
+                            w_bits = seq.get("frame-width-bits-minus-one", 0) + 1
+                            h_bits = seq.get("frame-height-bits-minus-one", 0) + 1
+                            obu["frame-width"] = buf.rb(w_bits) + 1
+                            obu["frame-height"] = buf.rb(h_bits) + 1
+                        else:
+                            obu["frame-width"] = seq.get("max-frame-width-minus-one", 0) + 1
+                            obu["frame-height"] = seq.get("max-frame-height-minus-one", 0) + 1
+                        if seq.get("enable-superres"):
+                            obu["use-superres"] = buf.rb(1)
+                            if obu["use-superres"]:
+                                obu["coded-denom"] = buf.rb(3)
+                        if buf.rb(1):
+                            obu["render-width"] = buf.rb(16) + 1
+                            obu["render-height"] = buf.rb(16) + 1
             case _:
                 obu["unknown"] = True
 
+        buf.align()
         buf.sapunit()
 
         return obu
 
     @staticmethod
+    def read_av2_rg(buf: Buf, n: int) -> int:
+        for q in range(0, 32):
+            if buf.rb(1) == 0:
+                return (q << n) + buf.rb(n)
+        return -1
+
+    @staticmethod
+    def read_av2_metadata_unit(buf: Buf, metadata_type: int, payload_size: int) -> dict:
+        unit: dict = {}
+        unit["metadata-type"] = utils.unraw(
+            metadata_type,
+            1,
+            {
+                1: "HDR_CLL",
+                2: "HDR_MDCV",
+                3: "ITUT_T35",
+                4: "TIMECODE",
+                5: "DECODED_FRAME_HASH",
+                6: "BANDING_HINTS",
+                7: "ICC_PROFILE",
+                8: "SCAN_TYPE",
+                9: "TEMPORAL_POINT_INFO",
+                10: "USER_DATA_UNREGISTERED",
+            },
+            True,
+        )
+        unit["payload-size"] = payload_size
+        buf.pasunit(payload_size)
+
+        match unit["metadata-type"]:
+            case "HDR_CLL":
+                unit["max-cll"] = buf.rb(16)
+                unit["max-fall"] = buf.rb(16)
+            case "HDR_MDCV":
+                unit["primaries"] = [(buf.rb(16), buf.rb(16)) for _ in range(0, 3)]
+                unit["white-point"] = (buf.rb(16), buf.rb(16))
+                unit["luminance-max"] = buf.rb(32)
+                unit["luminance-min"] = buf.rb(32)
+            case "ITUT_T35":
+                country = buf.rb(8)
+                unit["country-code"] = country
+                t35_size = payload_size - 1
+                if country == 0xff:
+                    unit["country-code-extension"] = buf.rb(8)
+                    t35_size -= 1
+                unit["payload"] = buf.rh(max(0, t35_size))
+            case "TIMECODE":
+                unit["counting-type"] = buf.rb(5)
+                unit["full-timestamp-flag"] = buf.rb(1)
+                unit["discontinuity-flag"] = buf.rb(1)
+                unit["cnt-dropped-flag"] = buf.rb(1)
+                unit["n-frames"] = buf.rb(9)
+                if unit["full-timestamp-flag"]:
+                    unit["seconds"] = buf.rb(6)
+                    unit["minutes"] = buf.rb(6)
+                    unit["hours"] = buf.rb(5)
+                elif buf.rb(1):
+                    unit["seconds"] = buf.rb(6)
+                    if buf.rb(1):
+                        unit["minutes"] = buf.rb(6)
+                        if buf.rb(1):
+                            unit["hours"] = buf.rb(5)
+                tlen = buf.rb(5)
+                unit["time-offset-length"] = tlen
+                if tlen > 0:
+                    unit["time-offset-value"] = buf.rb(tlen)
+            case "BANDING_HINTS":
+                unit["coding-banding-present-flag"] = buf.rb(1)
+                unit["source-banding-present-flag"] = buf.rb(1)
+                if unit["coding-banding-present-flag"] and buf.rb(1):
+                    num_comp = 3 if buf.rb(1) else 1
+                    comps: list[dict | None] = []
+                    for _ in range(0, num_comp):
+                        present = buf.rb(1)
+                        if present:
+                            comps.append({"max-band-width-minus-4": buf.rb(6), "max-band-step-minus-1": buf.rb(4)})
+                        else:
+                            comps.append(None)
+                    unit["components"] = comps
+                    if buf.rb(1):
+                        rows = buf.rb(5) + 1
+                        cols = buf.rb(5) + 1
+                        unit["band-unit-rows"] = rows
+                        unit["band-unit-cols"] = cols
+                        if buf.rb(1):
+                            unit["band-block-in-luma-samples"] = buf.rb(3)
+                            unit["vert-sizes"] = [buf.rb(5) + 1 for _ in range(0, rows)]
+                            unit["horz-sizes"] = [buf.rb(5) + 1 for _ in range(0, cols)]
+                        unit["band-unit-flags"] = [buf.rb(1) for _ in range(0, rows * cols)]
+            case "ICC_PROFILE":
+                unit["payload"] = buf.rh(max(0, payload_size))
+            case "SCAN_TYPE":
+                unit["pic-struct-type"] = buf.rb(5)
+                unit["source-scan-type-idc"] = buf.rb(2)
+                unit["duplicate-flag"] = buf.rb(1)
+            case "TEMPORAL_POINT_INFO":
+                unit["frame-presentation-time"] = buf.ruleb()
+            case "DECODED_FRAME_HASH":
+                unit["hash-type"] = buf.rb(4)
+                per_plane = buf.rb(1)
+                unit["per-plane"] = per_plane
+                unit["has-grain"] = buf.rb(1)
+                is_mono = buf.rb(1)
+                unit["is-monochrome"] = is_mono
+                buf.rb(1)  # reserved
+                if per_plane:
+                    unit["plane-hashes"] = [buf.rh(16) for _ in range(0, 1 if is_mono else 3)]
+                else:
+                    unit["frame-hash"] = buf.rh(16)
+            case "USER_DATA_UNREGISTERED":
+                unit["uuid"] = buf.ruuid()
+                unit["payload"] = buf.rh(max(0, payload_size - 16))
+            case _:
+                unit["payload"] = buf.rh(max(0, payload_size))
+                unit["unknown"] = True
+
+        buf.align()
+        buf.sapunit()
+        return unit
+
+    @staticmethod
     def read_av2_obu(buf: Buf, state={}) -> dict:
         """Read an AV2 OBU"""
-        obu = {}
+        obu: dict = {}
         obu["offset"] = buf.tell()
         obu["length"] = buf.ruleb()
         buf.pasunit(obu["length"])
@@ -1902,14 +2736,255 @@ class FFMpreg(object):
         if obu["extension-flag"]:
             obu["mlayer-id"] = buf.rb(3)
             obu["xlayer-id"] = buf.rb(5)
+            payload_size = obu["length"] - 2
+        else:
+            payload_size = obu["length"] - 1
+
+        if "seq" not in state:
+            state["seq"] = {}
 
         # BOOK New FFMpreg AV2 OBU
         match obu["type"]:
-            case "TEMPORAL_DELIMITER":
+            case "TEMPORAL_DELIMITER" | "PADDING":
                 pass
+            case "CLOSED_LOOP_KEY" | "REGULAR_TILE_GROUP":
+                is_first = buf.rb(1)
+                obu["is-first-tile-group"] = is_first
+                frame_hdr_present = 1 if is_first else buf.rb(1)
+                obu["frame-header-present-flag"] = frame_hdr_present
+                if frame_hdr_present:
+                    cur_mfh_id = buf.ruvlc()
+                    obu["cur-mfh-id"] = cur_mfh_id
+                    seq = None
+                    if cur_mfh_id == 0:
+                        seq_id = buf.ruvlc()
+                        obu["seq-header-id"] = seq_id
+                        seq = state["seq"].get(seq_id)
+                    if seq is not None:
+                        single_pic = seq.get("single-picture-header-flag", 0)
+                        if single_pic:
+                            frame_type = "KEY_FRAME"
+                            obu["frame-type"] = frame_type
+                            obu["immediate-output-frame"] = 1
+                            obu["implicit-output-frame"] = 0
+                            obu["frame-size-override-flag"] = 0
+                        else:
+                            if obu["type"] == "CLOSED_LOOP_KEY":
+                                frame_type = "KEY_FRAME"
+                            else:
+                                frame_is_inter = buf.rb(1)
+                                frame_type = "INTER_FRAME" if frame_is_inter else "INTRA_ONLY_FRAME"
+                            obu["frame-type"] = frame_type
+                            lt_bits = seq.get("long-term-frame-id-bits", 0)
+                            if frame_type == "KEY_FRAME" and lt_bits:
+                                obu["long-term-id"] = buf.rb(lt_bits) - 1
+                            imm = buf.rb(1)
+                            obu["immediate-output-frame"] = imm
+                            if imm or seq.get("monotonic-output-order-flag", 0):
+                                obu["implicit-output-frame"] = 0
+                            else:
+                                obu["implicit-output-frame"] = buf.rb(1)
+                            obu["frame-size-override-flag"] = buf.rb(1)
+                            oh_bits = seq.get("order-hint-bits", 0)
+                            if oh_bits:
+                                obu["order-hint"] = buf.rb(oh_bits)
+                                if frame_type == "INTER_FRAME":
+                                    sig_prim = buf.rb(1)
+                                    obu["signal-primary-ref-frame"] = sig_prim
+                                    obu["disable-cross-frame-cdf-init"] = buf.rb(1)
+                                    if sig_prim:
+                                        obu["primary-ref-frame"] = buf.rb(3)
+            case "SEQUENCE_HEADER":
+                seq_id = buf.ruvlc()
+                obu["seq-header-id"] = seq_id
+                obu["seq-profile-idc"] = buf.rb(5)
+                single_pic = buf.rb(1)
+                obu["single-picture-header-flag"] = single_pic
+                obu["seq-level-idx"] = buf.rb(5)
+                if obu["seq-level-idx"] > 3 and not single_pic:
+                    obu["seq-tier"] = buf.rb(1)
+                else:
+                    obu["seq-tier"] = 0
+                obu["chroma-format-idc"] = buf.ruvlc()
+                obu["bit-depth-idc"] = buf.ruvlc()
+                if single_pic:
+                    obu["seq-lcr-id"] = 0
+                    obu["still-picture"] = 1
+                    obu["max-tlayer-id"] = 0
+                    obu["max-mlayer-id"] = 0
+                    obu["seq-max-mlayer-cnt"] = 1
+                    obu["monotonic-output-order-flag"] = 1
+                else:
+                    obu["seq-lcr-id"] = buf.rb(3)
+                    obu["still-picture"] = buf.rb(1)
+                    obu["max-tlayer-id"] = buf.rb(2)
+                    obu["max-mlayer-id"] = buf.rb(3)
+                    if obu["max-mlayer-id"] > 0:
+                        n = obu["max-mlayer-id"].bit_length()
+                        obu["seq-max-mlayer-cnt"] = buf.rb(n) + 1
+                    else:
+                        obu["seq-max-mlayer-cnt"] = 1
+                    obu["monotonic-output-order-flag"] = buf.rb(1)
+                obu["frame-width-bits-minus-1"] = buf.rb(4)
+                obu["frame-height-bits-minus-1"] = buf.rb(4)
+                obu["max-frame-width"] = buf.rb(obu["frame-width-bits-minus-1"] + 1) + 1
+                obu["max-frame-height"] = buf.rb(obu["frame-height-bits-minus-1"] + 1) + 1
+                if buf.rb(1):
+                    obu["cropping-window"] = {
+                        "left": buf.ruvlc(),
+                        "right": buf.ruvlc(),
+                        "top": buf.ruvlc(),
+                        "bottom": buf.ruvlc(),
+                    }
+                if not single_pic:
+                    obu["seq-initial-display-delay-present-flag"] = buf.rb(1)
+                    if obu["seq-initial-display-delay-present-flag"]:
+                        obu["seq-initial-display-delay-minus-1"] = buf.rb(4)
+                    obu["decoder-model-info-present-flag"] = buf.rb(1)
+                    if obu["decoder-model-info-present-flag"]:
+                        obu["num-units-in-decoding-tick"] = buf.rb(32)
+                        if buf.rb(1):
+                            obu["decoder-buffer-delay"] = buf.ruvlc()
+                            obu["encoder-buffer-delay"] = buf.ruvlc()
+                            obu["low-delay-mode-flag"] = buf.rb(1)
+                if obu["max-mlayer-id"] > 0 and buf.rb(1):
+                    for curr in range(1, obu["max-mlayer-id"] + 1):
+                        for _ in range(curr, -1, -1):
+                            buf.rb(1)
+                if obu["max-tlayer-id"] > 0 and buf.rb(1):
+                    multi = buf.rb(1) if obu["max-mlayer-id"] > 0 else 0
+                    for ml in range(0, obu["max-mlayer-id"] + 1):
+                        for curr in range(1, obu["max-tlayer-id"] + 1):
+                            for _ in range(curr, -1, -1):
+                                if multi or ml == 0:
+                                    buf.rb(1)
+                state["seq"][seq_id] = obu
+            case "MSDO":
+                num_streams = buf.rb(3) + 2
+                obu["num-streams"] = num_streams
+                obu["multistream-profile-idc"] = buf.rb(5)
+                obu["multistream-level-idx"] = buf.rb(5)
+                obu["multistream-tier"] = buf.rb(1)
+                even = buf.rb(1)
+                obu["even-allocation-flag"] = even
+                if not even:
+                    obu["large-picture-idc"] = buf.rb(3)
+                obu["sub-streams"] = [
+                    {
+                        "sub-xlayer-id": buf.rb(5),
+                        "max-profile": buf.rb(5),
+                        "max-level": buf.rb(5),
+                        "max-tier": buf.rb(1),
+                    }
+                    for _ in range(0, num_streams)
+                ]
+                obu["doh-constraint-flag"] = buf.rb(1)
+            case "MULTI_FRAME_HEADER":
+                obu["mfh-seq-header-id"] = buf.ruvlc()
+                obu["mfh-id"] = buf.ruvlc() + 1
+                if buf.rb(1):
+                    w_bits = buf.rb(4) + 1
+                    h_bits = buf.rb(4) + 1
+                    obu["mfh-frame-width"] = buf.rb(w_bits) + 1
+                    obu["mfh-frame-height"] = buf.rb(h_bits) + 1
+                if buf.rb(1):
+                    obu["mfh-apply-deblocking-filter"] = [buf.rb(1) for _ in range(0, 4)]
+                if buf.rb(1):
+                    obu["mfh-ext-seg-flag"] = buf.rb(1)
+                    obu["mfh-allow-seg-info-change"] = buf.rb(1)
+            case "CONTENT_INTERPRETATION":
+                scan_type = buf.rb(2)
+                obu["scan-type-idc"] = scan_type
+                color_desc = buf.rb(1)
+                chroma_pos = buf.rb(1)
+                aspect_info = buf.rb(1)
+                timing_present = buf.rb(1)
+                buf.rb(2)  # reserved
+                if color_desc:
+                    color_idc = FFMpreg.read_av2_rg(buf, 2)
+                    obu["color-description-idc"] = color_idc
+                    if color_idc == 0:
+                        obu["color-primaries"] = buf.rb(8)
+                        obu["transfer-characteristics"] = buf.rb(8)
+                        obu["matrix-coefficients"] = buf.rb(8)
+                    obu["full-range-flag"] = buf.rb(1)
+                if chroma_pos:
+                    obu["chroma-sample-position-top"] = buf.ruvlc()
+                    obu["chroma-sample-position-bottom"] = obu["chroma-sample-position-top"] if scan_type == 1 else buf.ruvlc()
+                if aspect_info:
+                    ar_idc = buf.rb(8)
+                    obu["aspect-ratio-idc"] = ar_idc
+                    if ar_idc == 255:
+                        obu["sar-width"] = buf.ruvlc()
+                        obu["sar-height"] = buf.ruvlc()
+                if timing_present:
+                    obu["num-units-in-display-tick"] = buf.rb(32)
+                    obu["time-scale"] = buf.rb(32)
+                    if buf.rb(1):
+                        obu["num-ticks-per-picture-minus-1"] = buf.ruvlc()
+            case "METADATA_SHORT":
+                obu["is-suffix"] = buf.rb(1)
+                obu["layer-idc"] = buf.rb(3)
+                cancel = buf.rb(1)
+                obu["cancel-flag"] = cancel
+                obu["persistence-idc"] = buf.rb(3)
+                start_pos = buf.tell()
+                meta_type = buf.ruleb()
+                leb_bytes = buf.tell() - start_pos
+                if not cancel:
+                    mu_size = max(0, payload_size - 1 - leb_bytes)
+                    obu["unit"] = FFMpreg.read_av2_metadata_unit(buf, meta_type, mu_size)
+                else:
+                    obu["metadata-type"] = meta_type
+            case "METADATA_GROUP":
+                obu["is-suffix"] = buf.rb(1)
+                obu["necessity-idc"] = buf.rb(2)
+                obu["application-id"] = buf.rb(5)
+                unit_cnt = buf.ruleb() + 1
+                units = []
+                xlayer_id = obu.get("xlayer-id", 0)
+                for _ in range(0, unit_cnt):
+                    meta_type = buf.ruleb()
+                    hdr_size = buf.rb(7)
+                    cancel = buf.rb(1)
+                    hdr_rem = hdr_size
+                    mu_size = 0
+                    meta_hdr: dict = {"cancel-flag": cancel}
+                    if not cancel:
+                        start_pos = buf.tell()
+                        mu_size = buf.ruleb()
+                        hdr_rem -= buf.tell() - start_pos
+                        meta_hdr["layer-idc"] = buf.rb(3)
+                        meta_hdr["persistence-idc"] = buf.rb(3)
+                        meta_hdr["priority"] = buf.rb(8)
+                        buf.rb(2)  # reserved
+                        hdr_rem -= 2
+                        if meta_hdr["layer-idc"] == 3:
+                            if xlayer_id == 31:  # GLOBAL_XLAYER_ID
+                                xmap = buf.rb(32)
+                                hdr_rem -= 4
+                                meta_hdr["xlayer-map"] = xmap
+                                meta_hdr["mlayer-maps"] = []
+                                for n in range(0, 31):
+                                    if xmap & (1 << n):
+                                        meta_hdr["mlayer-maps"].append(buf.rb(8))
+                                        hdr_rem -= 1
+                            else:
+                                meta_hdr["mlayer-map"] = buf.rb(8)
+                                hdr_rem -= 1
+                    for _ in range(0, max(0, hdr_rem)):
+                        buf.rb(8)
+                    if not cancel:
+                        unit = FFMpreg.read_av2_metadata_unit(buf, meta_type, mu_size)
+                        unit["header"] = meta_hdr
+                        units.append(unit)
+                    else:
+                        units.append({"metadata-type": meta_type, "header": meta_hdr})
+                obu["units"] = units
             case _:
                 obu["unknown"] = True
 
+        buf.align()
         buf.sapunit()
         return obu
 
@@ -2471,7 +3546,7 @@ class FFMpreg(object):
         return frame
 
     @staticmethod
-    def read_mpeg2_packet(buf: Buf) -> dict:
+    def read_mpeg2_packet(buf: Buf, state={}) -> dict:
         """Read a MPEG2 packet"""
         frame: dict = {}
         frame["offset"] = buf.tell()
@@ -2481,21 +3556,37 @@ class FFMpreg(object):
 
         if typ >= 1 and typ <= 0xaf:
             frame["type"] = f"Slice Row {typ}"
-        else:
-            frame["type"] = utils.unraw(
-                typ,
-                1,
-                {
-                    0x00: "Picture Start",
-                    0xb2: "User Data",
-                    0xb3: "Sequence Header",
-                    0xb5: "Extension",
-                    0xb8: "Group of Pictures",
-                },
-                True,
-            )
+            frame["quantizer-scale-code"] = buf.rb(5)
+            intra_slice_flag = buf.rb(1)
+            frame["intra-slice-flag"] = intra_slice_flag
+            if intra_slice_flag:
+                frame["intra-slice"] = buf.rb(1)
+                frame["slice-id"] = buf.rb(7)
+                extra_info: list[int] = []
+                while buf.rb(1):
+                    extra_info.append(buf.rb(8))
+                if extra_info:
+                    frame["extra-information-slice"] = extra_info
+            return frame
+
+        frame["type"] = utils.unraw(
+            typ,
+            1,
+            {
+                0x00: "Picture Start",
+                0xb2: "User Data",
+                0xb3: "Sequence Header",
+                0xb4: "Sequence Error",
+                0xb5: "Extension",
+                0xb7: "Sequence End",
+                0xb8: "Group of Pictures",
+            },
+            True,
+        )
 
         match frame["type"]:
+            case "Sequence Error" | "Sequence End":
+                pass
             case "Sequence Header":
                 frame["horizontal-size"] = buf.rb(12)
                 frame["vertical-size"] = buf.rb(12)
@@ -2530,6 +3621,13 @@ class FFMpreg(object):
 
                 if frame["load-non-intra-quantizer-matrix"]:
                     frame["non-intra-quantizer-matrix"] = hex(buf.rb(512))[2:].zfill(128)
+
+                state["seq"] = {
+                    "horizontal-size": frame["horizontal-size"],
+                    "vertical-size": frame["vertical-size"],
+                    "progressive-sequence": 1,
+                    "chroma-format": "4:2:0",
+                }
             case "Extension":
                 frame["extension-type"] = utils.unraw(
                     buf.rb(4),
@@ -2596,6 +3694,77 @@ class FFMpreg(object):
                         frame["low-delay"] = buf.rb(1)
                         frame["frame-rate-extension-n"] = buf.rb(2)
                         frame["frame-rate-extension-d"] = buf.rb(5)
+                        seq = state.setdefault("seq", {})
+                        seq["progressive-sequence"] = frame["progressive-sequence"]
+                        seq["chroma-format"] = (
+                            frame["chroma-format"]["name"]
+                            if isinstance(frame["chroma-format"], dict)
+                            else frame["chroma-format"]
+                        )
+                    case "Sequence Display":
+                        frame["video-format"] = utils.unraw(
+                            buf.rb(3),
+                            1,
+                            {0: "Component", 1: "PAL", 2: "NTSC", 3: "SECAM", 4: "MAC", 5: "Unspecified"},
+                            True,
+                        )
+                        frame["colour-description"] = buf.rb(1)
+                        if frame["colour-description"]:
+                            frame["colour-primaries"] = buf.rb(8)
+                            frame["transfer-characteristics"] = buf.rb(8)
+                            frame["matrix-coefficients"] = buf.rb(8)
+                        frame["display-horizontal-size"] = buf.rb(14)
+                        frame["marker-bit"] = buf.rb(1)
+                        frame["display-vertical-size"] = buf.rb(14)
+                    case "Quant Matrix":
+                        for name in (
+                            "intra-quantizer-matrix",
+                            "non-intra-quantizer-matrix",
+                            "chroma-intra-quantizer-matrix",
+                            "chroma-non-intra-quantizer-matrix",
+                        ):
+                            if buf.rb(1):
+                                frame[name] = hex(buf.rb(512))[2:].zfill(128)
+                    case "Sequence Scalable":
+                        frame["scalable-mode"] = utils.unraw(
+                            buf.rb(2),
+                            1,
+                            {0: "Data partitioning", 1: "Spatial scalability", 2: "SNR scalability", 3: "Temporal scalability"},
+                            True,
+                        )
+                        frame["layer-id"] = buf.rb(4)
+                        if frame["scalable-mode"] == "Spatial scalability":
+                            frame["lower-layer-prediction-horizontal-size"] = buf.rb(14)
+                            buf.rb(1)
+                            frame["lower-layer-prediction-vertical-size"] = buf.rb(14)
+                            frame["horizontal-subsampling-factor-m"] = buf.rb(5)
+                            frame["horizontal-subsampling-factor-n"] = buf.rb(5)
+                            frame["vertical-subsampling-factor-m"] = buf.rb(5)
+                            frame["vertical-subsampling-factor-n"] = buf.rb(5)
+                        if frame["scalable-mode"] == "Temporal scalability":
+                            frame["picture-mux-enable"] = buf.rb(1)
+                            if frame["picture-mux-enable"]:
+                                frame["mux-to-progressive-sequence"] = buf.rb(1)
+                            frame["picture-mux-order"] = buf.rb(3)
+                            frame["picture-mux-factor"] = buf.rb(3)
+                    case "Picture Display":
+                        seq = state.get("seq", {})
+                        pic = state.get("pic", {})
+                        if seq.get("progressive-sequence"):
+                            if pic.get("repeat-first-field"):
+                                count = 3 if pic.get("top-field-first") else 2
+                            else:
+                                count = 1
+                        else:
+                            count = 1 if pic.get("picture-structure", 3) != 3 else (3 if pic.get("repeat-first-field") else 2)
+                        offsets = []
+                        for _ in range(0, count):
+                            hx = buf.rb(16)
+                            buf.rb(1)
+                            hy = buf.rb(16)
+                            buf.rb(1)
+                            offsets.append({"horizontal": hx, "vertical": hy})
+                        frame["frame-centre-offsets"] = offsets
                     case "Picture Coding":
                         frame["f-code"] = bin(buf.rb(16))[2:].zfill(16)
                         frame["intra-dc-precision"] = buf.rb(2) + 8
@@ -2610,8 +3779,34 @@ class FFMpreg(object):
                         frame["chroma-420-type"] = buf.rb(1)
                         frame["progressive-frame"] = buf.rb(1)
                         frame["composite-display-flag"] = buf.rb(1)
+                        if frame["composite-display-flag"]:
+                            frame["v-axis"] = buf.rb(1)
+                            frame["field-sequence"] = buf.rb(3)
+                            frame["sub-carrier"] = buf.rb(1)
+                            frame["burst-amplitude"] = buf.rb(7)
+                            frame["sub-carrier-phase"] = buf.rb(8)
+                        state["pic"] = {
+                            "picture-structure": frame["picture-structure"],
+                            "top-field-first": frame["top-field-first"],
+                            "repeat-first-field": frame["repeat-first-field"],
+                        }
                         buf.align()
-                        frame["rest"] = buf.rh(buf.unit)
+                        if buf.available():
+                            frame["rest"] = buf.rh(buf.available())
+                    case "Picture Spatial":
+                        frame["lower-layer-temporal-reference"] = buf.rb(10)
+                        buf.rb(1)
+                        frame["lower-layer-horizontal-offset"] = buf.rb(15)
+                        buf.rb(1)
+                        frame["lower-layer-vertical-offset"] = buf.rb(15)
+                        frame["spatial-temporal-weight-code-table-index"] = buf.rb(2)
+                        frame["lower-layer-progressive-frame"] = buf.rb(1)
+                        frame["lower-layer-deinterlaced-field-select"] = buf.rb(1)
+                    case "Picture Temporal":
+                        frame["reference-select-code"] = buf.rb(2)
+                        frame["forward-temporal-reference"] = buf.rb(10)
+                        buf.rb(1)
+                        frame["backward-temporal-reference"] = buf.rb(10)
                     case _:
                         frame["unknown"] = True
             case "Group of Pictures":
@@ -3556,7 +4751,7 @@ class FFMpreg(object):
         return packet
 
     @staticmethod
-    def read_mpeg4p2_packet(buf: Buf) -> dict:
+    def read_mpeg4p2_packet(buf: Buf, state={}) -> dict:
         """Read a MPEG-4 Part 2 packet"""
         frame: dict = {}
         frame["offset"] = buf.tell()
@@ -3610,6 +4805,8 @@ class FFMpreg(object):
         match frame["type"]:
             case "visual-object-sequence-start":
                 frame["profile-and-level"] = buf.ru8()
+            case "visual-object-sequence-end" | "stuffing-start":
+                pass
             case "visual-object-start":
                 frame["is-visual-object-identifier"] = buf.rb(1)
                 if frame["is-visual-object-identifier"]:
@@ -3621,6 +4818,13 @@ class FFMpreg(object):
                     {0x0001: "video ID", 0x0002: "still texture ID", 0x0003: "mesh ID", 0x0004: "FBA ID", 0x0005: "3D mesh ID"},
                     True,
                 )
+            case "group-of-vop-start":
+                frame["time-code-hours"] = buf.rb(5)
+                frame["time-code-minutes"] = buf.rb(6)
+                buf.rb(1)  # marker
+                frame["time-code-seconds"] = buf.rb(6)
+                frame["closed-gov"] = buf.rb(1)
+                frame["broken-link"] = buf.rb(1)
             case "user-data-start":
                 if buf.peek(4) == b"Lavc":
                     frame["libavcodec-string"] = buf.rzs()
@@ -3657,6 +4861,119 @@ class FFMpreg(object):
 
                 if frame["video-object-type-indication"] == "Fine Granularity Scalable":
                     frame["fgs_layer_type"] = buf.rb(2)
+                else:
+                    verid = 1
+                    frame["is-object-layer-identifier"] = buf.rb(1)
+                    if frame["is-object-layer-identifier"]:
+                        verid = buf.rb(4)
+                        frame["video-object-layer-verid"] = verid
+                        frame["video-object-layer-priority"] = buf.rb(3)
+                    ar = buf.rb(4)
+                    frame["aspect-ratio-info"] = utils.unraw(
+                        ar,
+                        1,
+                        {1: "1:1", 2: "12:11", 3: "10:11", 4: "16:11", 5: "40:33", 15: "extended PAR"},
+                        True,
+                    )
+                    if ar == 15:
+                        frame["par-width"] = buf.rb(8)
+                        frame["par-height"] = buf.rb(8)
+                    frame["vol-control-parameters"] = buf.rb(1)
+                    if frame["vol-control-parameters"]:
+                        frame["chroma-format"] = utils.unraw(buf.rb(2), 1, {1: "4:2:0"}, True)
+                        frame["low-delay"] = buf.rb(1)
+                        frame["vbv-parameters"] = buf.rb(1)
+                        if frame["vbv-parameters"]:
+                            frame["first-half-bit-rate"] = buf.rb(15)
+                            buf.rb(1)
+                            frame["latter-half-bit-rate"] = buf.rb(15)
+                            buf.rb(1)
+                            frame["first-half-vbv-buffer-size"] = buf.rb(15)
+                            buf.rb(1)
+                            frame["latter-half-vbv-buffer-size"] = buf.rb(3)
+                            frame["first-half-vbv-occupancy"] = buf.rb(11)
+                            buf.rb(1)
+                            frame["latter-half-vbv-occupancy"] = buf.rb(15)
+                            buf.rb(1)
+                    shape = buf.rb(2)
+                    frame["video-object-layer-shape"] = utils.unraw(
+                        shape, 1, {0: "rectangular", 1: "binary", 2: "binary only", 3: "grayscale"}, True
+                    )
+                    if shape == 3 and verid != 1:
+                        frame["video-object-layer-shape-extension"] = buf.rb(4)
+                    buf.rb(1)  # marker
+                    time_inc_res = buf.rb(16)
+                    frame["vop-time-increment-resolution"] = time_inc_res
+                    time_inc_bits = max(1, (time_inc_res - 1).bit_length()) if time_inc_res > 0 else 1
+                    buf.rb(1)  # marker
+                    frame["fixed-vop-rate"] = buf.rb(1)
+                    if frame["fixed-vop-rate"]:
+                        frame["fixed-vop-time-increment"] = buf.rb(time_inc_bits)
+                    if shape == 0:  # rectangular
+                        buf.rb(1)
+                        frame["video-object-layer-width"] = buf.rb(13)
+                        buf.rb(1)
+                        frame["video-object-layer-height"] = buf.rb(13)
+                        buf.rb(1)
+                    frame["interlaced"] = buf.rb(1)
+                    frame["obmc-disable"] = buf.rb(1)
+                    sprite_bits = 1 if verid == 1 else 2
+                    frame["sprite-enable"] = buf.rb(sprite_bits)
+                    not_8_bit = buf.rb(1)
+                    frame["not-8-bit"] = not_8_bit
+                    if not_8_bit:
+                        frame["quant-precision"] = buf.rb(4)
+                        frame["bits-per-pixel"] = buf.rb(4)
+                    frame["quant-type"] = buf.rb(1)
+                    if frame["quant-type"]:
+                        if buf.rb(1):
+                            frame["intra-quant-mat"] = True
+                        if buf.rb(1):
+                            frame["nonintra-quant-mat"] = True
+                    if verid != 1:
+                        frame["quarter-sample"] = buf.rb(1)
+                    frame["complexity-estimation-disable"] = buf.rb(1)
+                    frame["resync-marker-disable"] = buf.rb(1)
+                    frame["data-partitioned"] = buf.rb(1)
+                    if frame["data-partitioned"]:
+                        frame["reversible-vlc"] = buf.rb(1)
+                    if verid != 1:
+                        frame["newpred-enable"] = buf.rb(1)
+                        frame["reduced-resolution-vop-enable"] = buf.rb(1)
+                    frame["scalability"] = buf.rb(1)
+                    state["vol"] = {
+                        "vop-time-increment-resolution": time_inc_res,
+                        "vop-time-increment-bits": time_inc_bits,
+                        "video-object-layer-shape": shape,
+                        "interlaced": frame["interlaced"],
+                        "quant-precision": frame.get("quant-precision", 5),
+                    }
+            case "vop-start":
+                coding_type = buf.rb(2)
+                frame["vop-coding-type"] = utils.unraw(coding_type, 1, {0: "I", 1: "P", 2: "B", 3: "S"}, True)
+                mtb = 0
+                while buf.rb(1):
+                    mtb += 1
+                frame["modulo-time-base"] = mtb
+                buf.rb(1)  # marker
+                vol = state.get("vol")
+                if vol:
+                    frame["vop-time-increment"] = buf.rb(vol["vop-time-increment-bits"])
+                    buf.rb(1)  # marker
+                    vop_coded = buf.rb(1)
+                    frame["vop-coded"] = vop_coded
+                    if vop_coded:
+                        if coding_type == 1:
+                            frame["vop-rounding-type"] = buf.rb(1)
+                        frame["intra-dc-vlc-thr"] = buf.rb(3)
+                        if vol["interlaced"]:
+                            frame["top-field-first"] = buf.rb(1)
+                            frame["alternate-vertical-scan-flag"] = buf.rb(1)
+                        frame["vop-quant"] = buf.rb(vol["quant-precision"])
+                        if coding_type != 0:
+                            frame["vop-fcode-forward"] = buf.rb(3)
+                        if coding_type == 2:
+                            frame["vop-fcode-backward"] = buf.rb(3)
             case _:
                 frame["blob"] = chew(buf.read(), blob_mode=True)
                 frame["unknown"] = True
