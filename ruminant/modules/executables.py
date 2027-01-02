@@ -1460,6 +1460,991 @@ class PeModule(module.RuminantModule):
 
         raise ValueError(f"Cannot find section that maps {self.hex(vaddr)['hex']}")
 
+    CLI_TABLE_NAMES = {
+        0x00: "Module",
+        0x01: "TypeRef",
+        0x02: "TypeDef",
+        0x03: "FieldPtr",
+        0x04: "Field",
+        0x05: "MethodPtr",
+        0x06: "MethodDef",
+        0x07: "ParamPtr",
+        0x08: "Param",
+        0x09: "InterfaceImpl",
+        0x0a: "MemberRef",
+        0x0b: "Constant",
+        0x0c: "CustomAttribute",
+        0x0d: "FieldMarshal",
+        0x0e: "DeclSecurity",
+        0x0f: "ClassLayout",
+        0x10: "FieldLayout",
+        0x11: "StandAloneSig",
+        0x12: "EventMap",
+        0x13: "EventPtr",
+        0x14: "Event",
+        0x15: "PropertyMap",
+        0x16: "PropertyPtr",
+        0x17: "Property",
+        0x18: "MethodSemantics",
+        0x19: "MethodImpl",
+        0x1a: "ModuleRef",
+        0x1b: "TypeSpec",
+        0x1c: "ImplMap",
+        0x1d: "FieldRVA",
+        0x1e: "ENCLog",
+        0x1f: "ENCMap",
+        0x20: "Assembly",
+        0x21: "AssemblyProcessor",
+        0x22: "AssemblyOS",
+        0x23: "AssemblyRef",
+        0x24: "AssemblyRefProcessor",
+        0x25: "AssemblyRefOS",
+        0x26: "File",
+        0x27: "ExportedType",
+        0x28: "ManifestResource",
+        0x29: "NestedClass",
+        0x2a: "GenericParam",
+        0x2b: "MethodSpec",
+        0x2c: "GenericParamConstraint",
+    }
+
+    CIL_OPCODES = {
+        0x00: ("nop", "none"),
+        0x01: ("break", "none"),
+        0x02: ("ldarg.0", "none"),
+        0x03: ("ldarg.1", "none"),
+        0x04: ("ldarg.2", "none"),
+        0x05: ("ldarg.3", "none"),
+        0x06: ("ldloc.0", "none"),
+        0x07: ("ldloc.1", "none"),
+        0x08: ("ldloc.2", "none"),
+        0x09: ("ldloc.3", "none"),
+        0x0a: ("stloc.0", "none"),
+        0x0b: ("stloc.1", "none"),
+        0x0c: ("stloc.2", "none"),
+        0x0d: ("stloc.3", "none"),
+        0x0e: ("ldarg.s", "u8"),
+        0x0f: ("ldarga.s", "u8"),
+        0x10: ("starg.s", "u8"),
+        0x11: ("ldloc.s", "u8"),
+        0x12: ("ldloca.s", "u8"),
+        0x13: ("stloc.s", "u8"),
+        0x14: ("ldnull", "none"),
+        0x15: ("ldc.i4.m1", "none"),
+        0x16: ("ldc.i4.0", "none"),
+        0x17: ("ldc.i4.1", "none"),
+        0x18: ("ldc.i4.2", "none"),
+        0x19: ("ldc.i4.3", "none"),
+        0x1a: ("ldc.i4.4", "none"),
+        0x1b: ("ldc.i4.5", "none"),
+        0x1c: ("ldc.i4.6", "none"),
+        0x1d: ("ldc.i4.7", "none"),
+        0x1e: ("ldc.i4.8", "none"),
+        0x1f: ("ldc.i4.s", "i8"),
+        0x20: ("ldc.i4", "i32"),
+        0x21: ("ldc.i8", "i64"),
+        0x22: ("ldc.r4", "f32"),
+        0x23: ("ldc.r8", "f64"),
+        0x25: ("dup", "none"),
+        0x26: ("pop", "none"),
+        0x27: ("jmp", "tok"),
+        0x28: ("call", "tok"),
+        0x29: ("calli", "tok"),
+        0x2a: ("ret", "none"),
+        0x2b: ("br.s", "br8"),
+        0x2c: ("brfalse.s", "br8"),
+        0x2d: ("brtrue.s", "br8"),
+        0x2e: ("beq.s", "br8"),
+        0x2f: ("bge.s", "br8"),
+        0x30: ("bgt.s", "br8"),
+        0x31: ("ble.s", "br8"),
+        0x32: ("blt.s", "br8"),
+        0x33: ("bne.un.s", "br8"),
+        0x34: ("bge.un.s", "br8"),
+        0x35: ("bgt.un.s", "br8"),
+        0x36: ("ble.un.s", "br8"),
+        0x37: ("blt.un.s", "br8"),
+        0x38: ("br", "br32"),
+        0x39: ("brfalse", "br32"),
+        0x3a: ("brtrue", "br32"),
+        0x3b: ("beq", "br32"),
+        0x3c: ("bge", "br32"),
+        0x3d: ("bgt", "br32"),
+        0x3e: ("ble", "br32"),
+        0x3f: ("blt", "br32"),
+        0x40: ("bne.un", "br32"),
+        0x41: ("bge.un", "br32"),
+        0x42: ("bgt.un", "br32"),
+        0x43: ("ble.un", "br32"),
+        0x44: ("blt.un", "br32"),
+        0x45: ("switch", "switch"),
+        0x46: ("ldind.i1", "none"),
+        0x47: ("ldind.u1", "none"),
+        0x48: ("ldind.i2", "none"),
+        0x49: ("ldind.u2", "none"),
+        0x4a: ("ldind.i4", "none"),
+        0x4b: ("ldind.u4", "none"),
+        0x4c: ("ldind.i8", "none"),
+        0x4d: ("ldind.i", "none"),
+        0x4e: ("ldind.r4", "none"),
+        0x4f: ("ldind.r8", "none"),
+        0x50: ("ldind.ref", "none"),
+        0x51: ("stind.ref", "none"),
+        0x52: ("stind.i1", "none"),
+        0x53: ("stind.i2", "none"),
+        0x54: ("stind.i4", "none"),
+        0x55: ("stind.i8", "none"),
+        0x56: ("stind.r4", "none"),
+        0x57: ("stind.r8", "none"),
+        0x58: ("add", "none"),
+        0x59: ("sub", "none"),
+        0x5a: ("mul", "none"),
+        0x5b: ("div", "none"),
+        0x5c: ("div.un", "none"),
+        0x5d: ("rem", "none"),
+        0x5e: ("rem.un", "none"),
+        0x5f: ("and", "none"),
+        0x60: ("or", "none"),
+        0x61: ("xor", "none"),
+        0x62: ("shl", "none"),
+        0x63: ("shr", "none"),
+        0x64: ("shr.un", "none"),
+        0x65: ("neg", "none"),
+        0x66: ("not", "none"),
+        0x67: ("conv.i1", "none"),
+        0x68: ("conv.i2", "none"),
+        0x69: ("conv.i4", "none"),
+        0x6a: ("conv.i8", "none"),
+        0x6b: ("conv.r4", "none"),
+        0x6c: ("conv.r8", "none"),
+        0x6d: ("conv.u4", "none"),
+        0x6e: ("conv.u8", "none"),
+        0x6f: ("callvirt", "tok"),
+        0x70: ("cpobj", "tok"),
+        0x71: ("ldobj", "tok"),
+        0x72: ("ldstr", "tok"),
+        0x73: ("newobj", "tok"),
+        0x74: ("castclass", "tok"),
+        0x75: ("isinst", "tok"),
+        0x76: ("conv.r.un", "none"),
+        0x79: ("unbox", "tok"),
+        0x7a: ("throw", "none"),
+        0x7b: ("ldfld", "tok"),
+        0x7c: ("ldflda", "tok"),
+        0x7d: ("stfld", "tok"),
+        0x7e: ("ldsfld", "tok"),
+        0x7f: ("ldsflda", "tok"),
+        0x80: ("stsfld", "tok"),
+        0x81: ("stobj", "tok"),
+        0x82: ("conv.ovf.i1.un", "none"),
+        0x83: ("conv.ovf.i2.un", "none"),
+        0x84: ("conv.ovf.i4.un", "none"),
+        0x85: ("conv.ovf.i8.un", "none"),
+        0x86: ("conv.ovf.u1.un", "none"),
+        0x87: ("conv.ovf.u2.un", "none"),
+        0x88: ("conv.ovf.u4.un", "none"),
+        0x89: ("conv.ovf.u8.un", "none"),
+        0x8a: ("conv.ovf.i.un", "none"),
+        0x8b: ("conv.ovf.u.un", "none"),
+        0x8c: ("box", "tok"),
+        0x8d: ("newarr", "tok"),
+        0x8e: ("ldlen", "none"),
+        0x8f: ("ldelema", "tok"),
+        0x90: ("ldelem.i1", "none"),
+        0x91: ("ldelem.u1", "none"),
+        0x92: ("ldelem.i2", "none"),
+        0x93: ("ldelem.u2", "none"),
+        0x94: ("ldelem.i4", "none"),
+        0x95: ("ldelem.u4", "none"),
+        0x96: ("ldelem.i8", "none"),
+        0x97: ("ldelem.i", "none"),
+        0x98: ("ldelem.r4", "none"),
+        0x99: ("ldelem.r8", "none"),
+        0x9a: ("ldelem.ref", "none"),
+        0x9b: ("stelem.i", "none"),
+        0x9c: ("stelem.i1", "none"),
+        0x9d: ("stelem.i2", "none"),
+        0x9e: ("stelem.i4", "none"),
+        0x9f: ("stelem.i8", "none"),
+        0xa0: ("stelem.r4", "none"),
+        0xa1: ("stelem.r8", "none"),
+        0xa2: ("stelem.ref", "none"),
+        0xa3: ("ldelem", "tok"),
+        0xa4: ("stelem", "tok"),
+        0xa5: ("unbox.any", "tok"),
+        0xb3: ("conv.ovf.i1", "none"),
+        0xb4: ("conv.ovf.u1", "none"),
+        0xb5: ("conv.ovf.i2", "none"),
+        0xb6: ("conv.ovf.u2", "none"),
+        0xb7: ("conv.ovf.i4", "none"),
+        0xb8: ("conv.ovf.u4", "none"),
+        0xb9: ("conv.ovf.i8", "none"),
+        0xba: ("conv.ovf.u8", "none"),
+        0xc2: ("refanyval", "tok"),
+        0xc3: ("ckfinite", "none"),
+        0xc6: ("mkrefany", "tok"),
+        0xd0: ("ldtoken", "tok"),
+        0xd1: ("conv.u2", "none"),
+        0xd2: ("conv.u1", "none"),
+        0xd3: ("conv.i", "none"),
+        0xd4: ("conv.ovf.i", "none"),
+        0xd5: ("conv.ovf.u", "none"),
+        0xd6: ("add.ovf", "none"),
+        0xd7: ("add.ovf.un", "none"),
+        0xd8: ("mul.ovf", "none"),
+        0xd9: ("mul.ovf.un", "none"),
+        0xda: ("sub.ovf", "none"),
+        0xdb: ("sub.ovf.un", "none"),
+        0xdc: ("endfinally", "none"),
+        0xdd: ("leave", "br32"),
+        0xde: ("leave.s", "br8"),
+        0xdf: ("stind.i", "none"),
+        0xe0: ("conv.u", "none"),
+    }
+
+    CIL_OPCODES_FE = {
+        0x00: ("arglist", "none"),
+        0x01: ("ceq", "none"),
+        0x02: ("cgt", "none"),
+        0x03: ("cgt.un", "none"),
+        0x04: ("clt", "none"),
+        0x05: ("clt.un", "none"),
+        0x06: ("ldftn", "tok"),
+        0x07: ("ldvirtftn", "tok"),
+        0x09: ("ldarg", "u16"),
+        0x0a: ("ldarga", "u16"),
+        0x0b: ("starg", "u16"),
+        0x0c: ("ldloc", "u16"),
+        0x0d: ("ldloca", "u16"),
+        0x0e: ("stloc", "u16"),
+        0x0f: ("localloc", "none"),
+        0x11: ("endfilter", "none"),
+        0x12: ("unaligned.", "u8"),
+        0x13: ("volatile.", "none"),
+        0x14: ("tail.", "none"),
+        0x15: ("initobj", "tok"),
+        0x16: ("constrained.", "tok"),
+        0x17: ("cpblk", "none"),
+        0x18: ("initblk", "none"),
+        0x19: ("no.", "u8"),
+        0x1a: ("rethrow", "none"),
+        0x1c: ("sizeof", "tok"),
+        0x1d: ("refanytype", "none"),
+        0x1e: ("readonly.", "none"),
+    }
+
+    @staticmethod
+    def read_cli_compressed_uint(data, offset):
+        if offset >= len(data):
+            return 0, offset
+
+        b0 = data[offset]
+
+        if (b0 & 0x80) == 0:
+            return b0, offset + 1
+
+        if (b0 & 0xc0) == 0x80 and offset + 1 < len(data):
+            return ((b0 & 0x3f) << 8) | data[offset + 1], offset + 2
+
+        if (b0 & 0xe0) == 0xc0 and offset + 3 < len(data):
+            return (
+                ((b0 & 0x1f) << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3],
+                offset + 4,
+            )
+
+        return 0, len(data)
+
+    @staticmethod
+    def read_cli_string(strings, offset):
+        if offset <= 0 or offset >= len(strings):
+            return ""
+
+        end = strings.find(b"\x00", offset)
+        if end == -1:
+            end = len(strings)
+
+        return strings[offset:end].decode("utf-8", errors="replace")
+
+    @classmethod
+    def read_cli_us(cls, us, offset):
+        if offset <= 0 or offset >= len(us):
+            return ""
+
+        length, start = cls.read_cli_compressed_uint(us, offset)
+        if length == 0:
+            return ""
+
+        end = min(start + length, len(us))
+        raw = us[start : end - 1 if (end - start) % 2 == 1 else end]
+
+        return raw.decode("utf-16-le", errors="replace")
+
+    @staticmethod
+    def read_cli_guid(guids, index):
+        if index <= 0:
+            return ""
+
+        start = (index - 1) * 16
+        if start + 16 > len(guids):
+            return ""
+
+        b = guids[start : start + 16]
+        p1 = int.from_bytes(b[0:4], "little")
+        p2 = int.from_bytes(b[4:6], "little")
+        p3 = int.from_bytes(b[6:8], "little")
+
+        return f"{p1:08x}-{p2:04x}-{p3:04x}-{b[8:10].hex()}-{b[10:16].hex()}"
+
+    @classmethod
+    def read_cli_blob(cls, blobs, offset):
+        if offset <= 0 or offset >= len(blobs):
+            return b""
+
+        length, start = cls.read_cli_compressed_uint(blobs, offset)
+
+        return blobs[start : min(start + length, len(blobs))]
+
+    def cli_r_str(self):
+        return self.read_cli_string(self.cli_strings, self.buf.ru32l() if self.cli_str_wide else self.buf.ru16l())
+
+    def cli_r_guid(self):
+        return self.read_cli_guid(self.cli_guids, self.buf.ru32l() if self.cli_guid_wide else self.buf.ru16l())
+
+    def cli_r_blob(self):
+        return self.read_cli_blob(self.cli_blobs, self.buf.ru32l() if self.cli_blob_wide else self.buf.ru16l()).hex()
+
+    def cli_r_idx(self, table_id):
+        return self.buf.ru32l() if self.cli_rows.get(table_id, 0) >= 65536 else self.buf.ru16l()
+
+    def cli_r_coded(self, table_ids, tag_bits):
+        max_rows = max((self.cli_rows.get(tid, 0) for tid in table_ids if tid is not None), default=0)
+        raw = self.buf.ru32l() if max_rows >= (1 << (16 - tag_bits)) else self.buf.ru16l()
+
+        if raw == 0:
+            return None
+
+        tag = raw & ((1 << tag_bits) - 1)
+        row = raw >> tag_bits
+        tid = table_ids[tag] if tag < len(table_ids) else None
+
+        return {
+            "table": self.CLI_TABLE_NAMES.get(tid, str(tid)) if tid is not None else None,
+            "row": row,
+        }
+
+    def parse_cli_tables(self, stream, heaps):
+        self.cli_strings = heaps.get("#Strings", b"")
+        self.cli_guids = heaps.get("#GUID", b"")
+        self.cli_blobs = heaps.get("#Blob", b"")
+
+        heap_sizes = stream["heap-index-sizes"]
+        self.cli_str_wide = bool(heap_sizes & 0x01)
+        self.cli_guid_wide = bool(heap_sizes & 0x02)
+        self.cli_blob_wide = bool(heap_sizes & 0x04)
+
+        self.cli_rows = stream["rows"]
+
+        TYPE_DEF_OR_REF = (0x02, 0x01, 0x1b)
+        HAS_CONSTANT = (0x04, 0x08, 0x17)
+        HAS_CUSTOM_ATTR = (
+            0x06,
+            0x04,
+            0x01,
+            0x02,
+            0x08,
+            0x09,
+            0x0a,
+            0x00,
+            0x0e,
+            0x17,
+            0x14,
+            0x11,
+            0x1a,
+            0x1b,
+            0x20,
+            0x23,
+            0x26,
+            0x27,
+            0x28,
+            0x2a,
+            0x2c,
+            0x2b,
+        )
+        HAS_FIELD_MARSHAL = (0x04, 0x08)
+        HAS_DECL_SECURITY = (0x02, 0x06, 0x20)
+        MEMBER_REF_PARENT = (0x02, 0x01, 0x1a, 0x06, 0x1b)
+        HAS_SEMANTICS = (0x14, 0x17)
+        METHOD_DEF_OR_REF = (0x06, 0x0a)
+        MEMBER_FORWARDED = (0x04, 0x06)
+        IMPLEMENTATION = (0x26, 0x23, 0x27)
+        CUSTOM_ATTR_TYPE = (None, None, 0x06, 0x0a, None)
+        RESOLUTION_SCOPE = (0x00, 0x1a, 0x23, 0x01)
+        TYPE_OR_METHOD_DEF = (0x02, 0x06)
+
+        tables = {}
+        for tid in range(0, 64):
+            count = self.cli_rows.get(tid, 0)
+            if count == 0:
+                continue
+
+            entries = []
+            for _ in range(0, count):
+                match tid:
+                    case 0x00:
+                        entries.append({
+                            "generation": self.buf.ru16l(),
+                            "name": self.cli_r_str(),
+                            "mvid": self.cli_r_guid(),
+                            "enc-id": self.cli_r_guid(),
+                            "enc-base-id": self.cli_r_guid(),
+                        })
+                    case 0x01:
+                        entries.append({
+                            "resolution-scope": self.cli_r_coded(RESOLUTION_SCOPE, 2),
+                            "name": self.cli_r_str(),
+                            "namespace": self.cli_r_str(),
+                        })
+                    case 0x02:
+                        entries.append({
+                            "flags": self.buf.ru32l(),
+                            "name": self.cli_r_str(),
+                            "namespace": self.cli_r_str(),
+                            "extends": self.cli_r_coded(TYPE_DEF_OR_REF, 2),
+                            "field-list": self.cli_r_idx(0x04),
+                            "method-list": self.cli_r_idx(0x06),
+                        })
+                    case 0x03:
+                        entries.append({"field": self.cli_r_idx(0x04)})
+                    case 0x04:
+                        entries.append({
+                            "flags": self.buf.ru16l(),
+                            "name": self.cli_r_str(),
+                            "signature": self.cli_r_blob(),
+                        })
+                    case 0x05:
+                        entries.append({"method": self.cli_r_idx(0x06)})
+                    case 0x06:
+                        entries.append({
+                            "rva": self.buf.ru32l(),
+                            "impl-flags": self.buf.ru16l(),
+                            "flags": self.buf.ru16l(),
+                            "name": self.cli_r_str(),
+                            "signature": self.cli_r_blob(),
+                            "param-list": self.cli_r_idx(0x08),
+                        })
+                    case 0x07:
+                        entries.append({"param": self.cli_r_idx(0x08)})
+                    case 0x08:
+                        entries.append({
+                            "flags": self.buf.ru16l(),
+                            "sequence": self.buf.ru16l(),
+                            "name": self.cli_r_str(),
+                        })
+                    case 0x09:
+                        entries.append({
+                            "class": self.cli_r_idx(0x02),
+                            "interface": self.cli_r_coded(TYPE_DEF_OR_REF, 2),
+                        })
+                    case 0x0a:
+                        entries.append({
+                            "class": self.cli_r_coded(MEMBER_REF_PARENT, 3),
+                            "name": self.cli_r_str(),
+                            "signature": self.cli_r_blob(),
+                        })
+                    case 0x0b:
+                        typ = self.buf.ru8()
+                        self.buf.skip(1)
+                        entries.append({
+                            "type": typ,
+                            "parent": self.cli_r_coded(HAS_CONSTANT, 2),
+                            "value": self.cli_r_blob(),
+                        })
+                    case 0x0c:
+                        entries.append({
+                            "parent": self.cli_r_coded(HAS_CUSTOM_ATTR, 5),
+                            "type": self.cli_r_coded(CUSTOM_ATTR_TYPE, 3),
+                            "value": self.cli_r_blob(),
+                        })
+                    case 0x0d:
+                        entries.append({
+                            "parent": self.cli_r_coded(HAS_FIELD_MARSHAL, 1),
+                            "native-type": self.cli_r_blob(),
+                        })
+                    case 0x0e:
+                        entries.append({
+                            "action": self.buf.ru16l(),
+                            "parent": self.cli_r_coded(HAS_DECL_SECURITY, 2),
+                            "permission-set": self.cli_r_blob(),
+                        })
+                    case 0x0f:
+                        entries.append({
+                            "packing-size": self.buf.ru16l(),
+                            "class-size": self.buf.ru32l(),
+                            "parent": self.cli_r_idx(0x02),
+                        })
+                    case 0x10:
+                        entries.append({
+                            "offset": self.buf.ru32l(),
+                            "field": self.cli_r_idx(0x04),
+                        })
+                    case 0x11:
+                        entries.append({"signature": self.cli_r_blob()})
+                    case 0x12:
+                        entries.append({
+                            "parent": self.cli_r_idx(0x02),
+                            "event-list": self.cli_r_idx(0x14),
+                        })
+                    case 0x13:
+                        entries.append({"event": self.cli_r_idx(0x14)})
+                    case 0x14:
+                        entries.append({
+                            "flags": self.buf.ru16l(),
+                            "name": self.cli_r_str(),
+                            "type": self.cli_r_coded(TYPE_DEF_OR_REF, 2),
+                        })
+                    case 0x15:
+                        entries.append({
+                            "parent": self.cli_r_idx(0x02),
+                            "property-list": self.cli_r_idx(0x17),
+                        })
+                    case 0x16:
+                        entries.append({"property": self.cli_r_idx(0x17)})
+                    case 0x17:
+                        entries.append({
+                            "flags": self.buf.ru16l(),
+                            "name": self.cli_r_str(),
+                            "type": self.cli_r_blob(),
+                        })
+                    case 0x18:
+                        entries.append({
+                            "semantics": self.buf.ru16l(),
+                            "method": self.cli_r_idx(0x06),
+                            "association": self.cli_r_coded(HAS_SEMANTICS, 1),
+                        })
+                    case 0x19:
+                        entries.append({
+                            "class": self.cli_r_idx(0x02),
+                            "method-body": self.cli_r_coded(METHOD_DEF_OR_REF, 1),
+                            "method-declaration": self.cli_r_coded(METHOD_DEF_OR_REF, 1),
+                        })
+                    case 0x1a:
+                        entries.append({"name": self.cli_r_str()})
+                    case 0x1b:
+                        entries.append({"signature": self.cli_r_blob()})
+                    case 0x1c:
+                        entries.append({
+                            "mapping-flags": self.buf.ru16l(),
+                            "member-forwarded": self.cli_r_coded(MEMBER_FORWARDED, 1),
+                            "import-name": self.cli_r_str(),
+                            "import-scope": self.cli_r_idx(0x1a),
+                        })
+                    case 0x1d:
+                        entries.append({
+                            "rva": self.buf.ru32l(),
+                            "field": self.cli_r_idx(0x04),
+                        })
+                    case 0x1e:
+                        entries.append({
+                            "token": self.buf.ru32l(),
+                            "func-code": self.buf.ru32l(),
+                        })
+                    case 0x1f:
+                        entries.append({"token": self.buf.ru32l()})
+                    case 0x20:
+                        entries.append({
+                            "hash-alg-id": self.buf.ru32l(),
+                            "version": (f"{self.buf.ru16l()}.{self.buf.ru16l()}.{self.buf.ru16l()}.{self.buf.ru16l()}"),
+                            "flags": self.buf.ru32l(),
+                            "public-key": self.cli_r_blob(),
+                            "name": self.cli_r_str(),
+                            "culture": self.cli_r_str(),
+                        })
+                    case 0x21:
+                        entries.append({"processor": self.buf.ru32l()})
+                    case 0x22:
+                        entries.append({
+                            "os-platform-id": self.buf.ru32l(),
+                            "os-major-version": self.buf.ru32l(),
+                            "os-minor-version": self.buf.ru32l(),
+                        })
+                    case 0x23:
+                        entries.append({
+                            "version": (f"{self.buf.ru16l()}.{self.buf.ru16l()}.{self.buf.ru16l()}.{self.buf.ru16l()}"),
+                            "flags": self.buf.ru32l(),
+                            "public-key-or-token": self.cli_r_blob(),
+                            "name": self.cli_r_str(),
+                            "culture": self.cli_r_str(),
+                            "hash-value": self.cli_r_blob(),
+                        })
+                    case 0x24:
+                        entries.append({
+                            "processor": self.buf.ru32l(),
+                            "assembly-ref": self.cli_r_idx(0x23),
+                        })
+                    case 0x25:
+                        entries.append({
+                            "os-platform-id": self.buf.ru32l(),
+                            "os-major-version": self.buf.ru32l(),
+                            "os-minor-version": self.buf.ru32l(),
+                            "assembly-ref": self.cli_r_idx(0x23),
+                        })
+                    case 0x26:
+                        entries.append({
+                            "flags": self.buf.ru32l(),
+                            "name": self.cli_r_str(),
+                            "hash-value": self.cli_r_blob(),
+                        })
+                    case 0x27:
+                        entries.append({
+                            "flags": self.buf.ru32l(),
+                            "type-def-id": self.buf.ru32l(),
+                            "name": self.cli_r_str(),
+                            "namespace": self.cli_r_str(),
+                            "implementation": self.cli_r_coded(IMPLEMENTATION, 2),
+                        })
+                    case 0x28:
+                        entries.append({
+                            "offset": self.buf.ru32l(),
+                            "flags": self.buf.ru32l(),
+                            "name": self.cli_r_str(),
+                            "implementation": self.cli_r_coded(IMPLEMENTATION, 2),
+                        })
+                    case 0x29:
+                        entries.append({
+                            "nested-class": self.cli_r_idx(0x02),
+                            "enclosing-class": self.cli_r_idx(0x02),
+                        })
+                    case 0x2a:
+                        entries.append({
+                            "number": self.buf.ru16l(),
+                            "flags": self.buf.ru16l(),
+                            "owner": self.cli_r_coded(TYPE_OR_METHOD_DEF, 1),
+                            "name": self.cli_r_str(),
+                        })
+                    case 0x2b:
+                        entries.append({
+                            "method": self.cli_r_coded(METHOD_DEF_OR_REF, 1),
+                            "instantiation": self.cli_r_blob(),
+                        })
+                    case 0x2c:
+                        entries.append({
+                            "owner": self.cli_r_idx(0x2a),
+                            "constraint": self.cli_r_coded(TYPE_DEF_OR_REF, 2),
+                        })
+                    case _:
+                        # huh???
+                        break
+
+            tables[tid] = entries
+
+            if tid not in self.CLI_TABLE_NAMES:
+                break
+
+        return tables
+
+    def resolve_cli_token(self, token, tables, us_heap):
+        tid = (token >> 24) & 0xff
+        rid = token & 0x00ffffff
+
+        if tid == 0x70:
+            return repr(self.read_cli_us(us_heap, rid))
+
+        table = tables.get(tid)
+        if table is None or rid <= 0 or rid > len(table):
+            return f"0x{token:08x}"
+
+        row = table[rid - 1]
+        match tid:
+            case 0x01 | 0x02:
+                ns = row.get("namespace", "")
+                name = row.get("name", "")
+
+                return f"{ns}.{name}" if ns else name
+
+            case 0x04 | 0x06:
+                name = row.get("name", "")
+                type_defs = tables.get(0x02, [])
+                list_key = "field-list" if tid == 0x04 else "method-list"
+                owner = None
+
+                for tdef in type_defs:
+                    if tdef[list_key] <= rid:
+                        owner = tdef
+                    else:
+                        break
+
+                if owner is not None:
+                    ns = owner.get("namespace", "")
+                    tname = owner.get("name", "")
+                    full = f"{ns}.{tname}" if ns else tname
+
+                    return f"{full}::{name}"
+
+                return name
+
+            case 0x0a:
+                name = row.get("name", "")
+                parent = row.get("class")
+
+                if parent and parent["table"] in ("TypeRef", "TypeDef"):
+                    ptid = 0x01 if parent["table"] == "TypeRef" else 0x02
+                    ptoken = (ptid << 24) | parent["row"]
+
+                    return f"{self.resolve_cli_token(ptoken, tables, us_heap)}::{name}"
+
+                return name
+
+            case 0x2b:
+                method = row.get("method")
+
+                if method and method["table"] in ("MethodDef", "MemberRef"):
+                    mtid = 0x06 if method["table"] == "MethodDef" else 0x0a
+                    mtoken = (mtid << 24) | method["row"]
+
+                    return f"{self.resolve_cli_token(mtoken, tables, us_heap)}<...>"
+
+                return f"MethodSpec[{rid}]"
+
+            case _:
+                tname = self.CLI_TABLE_NAMES.get(tid, f"0x{tid:02x}")
+
+                return f"{tname}[{rid}]"
+
+    def disassemble_cil(self, size, tables, us_heap):
+        code = {}
+        start = self.buf.tell()
+        self.buf.pasunit(size)
+
+        while self.buf.hasunit():
+            pc = self.buf.tell() - start
+            op = self.buf.ru8()
+
+            if op == 0xfe:
+                if not self.buf.hasunit():
+                    code[pc] = "unknown (0xfe)"
+                    break
+
+                subop = self.buf.ru8()
+                entry = self.CIL_OPCODES_FE.get(subop)
+                if entry is None:
+                    code[pc] = f"unknown (0xfe{subop:02x})"
+                    break
+
+                mnemonic, operand = entry
+            else:
+                entry = self.CIL_OPCODES.get(op)
+                if entry is None:
+                    code[pc] = f"unknown (0x{op:02x})"
+                    break
+
+                mnemonic, operand = entry
+
+            match operand:
+                case "none":
+                    code[pc] = mnemonic
+
+                case "u8":
+                    if not self.buf.hasunit(1):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.ru8()}"
+
+                case "i8":
+                    if not self.buf.hasunit(1):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.ri8l()}"
+
+                case "u16":
+                    if not self.buf.hasunit(2):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.ru16l()}"
+
+                case "i32":
+                    if not self.buf.hasunit(4):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.ri32l()}"
+
+                case "i64":
+                    if not self.buf.hasunit(8):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.ri64l()}"
+
+                case "f32":
+                    if not self.buf.hasunit(4):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.rf32l()}"
+
+                case "f64":
+                    if not self.buf.hasunit(8):
+                        code[pc] = mnemonic
+                        break
+                    code[pc] = f"{mnemonic} {self.buf.rf64l()}"
+
+                case "br8":
+                    if not self.buf.hasunit(1):
+                        code[pc] = mnemonic
+                        break
+                    rel = self.buf.ri8l()
+                    code[pc] = f"{mnemonic} {(self.buf.tell() - start) + rel}"
+
+                case "br32":
+                    if not self.buf.hasunit(4):
+                        code[pc] = mnemonic
+                        break
+                    rel = self.buf.ri32l()
+                    code[pc] = f"{mnemonic} {(self.buf.tell() - start) + rel}"
+
+                case "tok":
+                    if not self.buf.hasunit(4):
+                        code[pc] = mnemonic
+                        break
+                    tok = self.buf.ru32l()
+                    code[pc] = f"{mnemonic} {self.resolve_cli_token(tok, tables, us_heap)}"
+
+                case "switch":
+                    if not self.buf.hasunit(4):
+                        code[pc] = mnemonic
+                        break
+                    count = self.buf.ru32l()
+                    if not self.buf.hasunit(count * 4):
+                        code[pc] = f"{mnemonic} ({count} targets, truncated)"
+                        break
+                    rels = [self.buf.ri32l() for _ in range(0, count)]
+                    base_pc = self.buf.tell() - start
+                    targets = ", ".join(str(base_pc + r) for r in rels)
+                    code[pc] = f"{mnemonic} [{targets}]"
+
+        self.buf.sapunit()
+
+        return code
+
+    def read_cil_method_body(self, rva, tables, us_heap):
+        body = {}
+
+        with self.buf:
+            self.seek_vaddr(rva)
+
+            try:
+                header = self.buf.ru8()
+                fmt = header & 0x03
+
+                if fmt == 0x02:
+                    code_size = header >> 2
+                    body["format"] = "tiny"
+                    body["max-stack"] = 8
+                    body["init-locals"] = False
+                    body["code-size"] = code_size
+                    body["code"] = self.disassemble_cil(code_size, tables, us_heap)
+
+                elif fmt == 0x03:
+                    header2 = self.buf.ru8()
+                    flags_and_size = header | (header2 << 8)
+                    flags = flags_and_size & 0x0fff
+                    header_size = ((flags_and_size >> 12) & 0x0f) * 4
+
+                    body["format"] = "fat"
+                    body["flags"] = utils.unpack_flags(
+                        flags,
+                        (
+                            (3, "MORE_SECTS"),
+                            (4, "INIT_LOCALS"),
+                        ),
+                    )
+                    body["max-stack"] = self.buf.ru16l()
+                    code_size = self.buf.ru32l()
+                    body["code-size"] = code_size
+                    body["local-var-sig-tok"] = self.hex(self.buf.ru32l())
+                    body["init-locals"] = bool(flags & 0x0010)
+
+                    if header_size > 12:
+                        self.buf.skip(header_size - 12)
+
+                    body["code"] = self.disassemble_cil(code_size, tables, us_heap)
+
+                    if flags & 0x0008:
+                        body["exception-clauses"] = []
+                        more = True
+
+                        while more:
+                            align = (4 - (self.buf.tell() % 4)) % 4
+                            if align:
+                                self.buf.skip(align)
+
+                            kind = self.buf.ru8()
+                            more = bool(kind & 0x80)
+                            is_eh = (kind & 0x3f) == 0x01
+                            is_fat = bool(kind & 0x40)
+
+                            if is_fat:
+                                data_size = self.buf.ru24l()
+
+                                if is_eh:
+                                    count = max((data_size - 4) // 24, 0)
+                                    for _ in range(0, count):
+                                        cflags = self.buf.ru32l()
+                                        try_off = self.buf.ru32l()
+                                        try_len = self.buf.ru32l()
+                                        hdl_off = self.buf.ru32l()
+                                        hdl_len = self.buf.ru32l()
+                                        extra = self.buf.ru32l()
+
+                                        body["exception-clauses"].append({
+                                            "flags": cflags,
+                                            "try-offset": try_off,
+                                            "try-length": try_len,
+                                            "handler-offset": hdl_off,
+                                            "handler-length": hdl_len,
+                                            "class-token-or-filter-offset": (
+                                                self.resolve_cli_token(extra, tables, us_heap)
+                                                if cflags == 0
+                                                else self.hex(extra)
+                                            ),
+                                        })
+                                else:
+                                    self.buf.skip(max(data_size - 4, 0))
+                            else:
+                                data_size = self.buf.ru8()
+                                self.buf.skip(2)
+
+                                if is_eh:
+                                    count = max((data_size - 4) // 12, 0)
+                                    for _ in range(0, count):
+                                        cflags = self.buf.ru16l()
+                                        try_off = self.buf.ru16l()
+                                        try_len = self.buf.ru8()
+                                        hdl_off = self.buf.ru16l()
+                                        hdl_len = self.buf.ru8()
+                                        extra = self.buf.ru32l()
+
+                                        body["exception-clauses"].append({
+                                            "flags": cflags,
+                                            "try-offset": try_off,
+                                            "try-length": try_len,
+                                            "handler-offset": hdl_off,
+                                            "handler-length": hdl_len,
+                                            "class-token-or-filter-offset": (
+                                                self.resolve_cli_token(extra, tables, us_heap)
+                                                if cflags == 0
+                                                else self.hex(extra)
+                                            ),
+                                        })
+                                else:
+                                    self.buf.skip(max(data_size - 4, 0))
+
+                else:
+                    body["format"] = f"unknown ({fmt})"
+                    body["unknown"] = True
+
+            finally:
+                self.buf.popunit()
+
+        return body
+
     def read_resource(self):
         pos = self.buf.tell()
 
@@ -2009,7 +2994,18 @@ class PeModule(module.RuminantModule):
                             "base": self.hex(self.buf.ru32l()),
                             "size": self.hex(self.buf.ru32l()),
                         }
-                        rva["parsed"]["flags"] = self.buf.ru32l()
+                        rva["parsed"]["flags"] = utils.unpack_flags(
+                            self.buf.ru32l(),
+                            (
+                                (0, "ILONLY"),
+                                (1, "32BITREQUIRED"),
+                                (2, "IL_LIBRARY"),
+                                (3, "STRONGNAMESIGNED"),
+                                (4, "NATIVE_ENTRYPOINT"),
+                                (5, "TRACKDEBUGDATA"),
+                                (16, "32BITPREFERRED"),
+                            ),
+                        )
                         rva["parsed"]["entry"] = self.hex(self.buf.ru32l())
                         rva["parsed"]["resources"] = {
                             "base": self.hex(self.buf.ru32l()),
@@ -2066,12 +3062,21 @@ class PeModule(module.RuminantModule):
 
                         self.buf.sapunit()
 
+                        heaps = {}
+                        for stream in table["streams"]:
+                            if stream["name"] in ("#Strings", "#US", "#GUID", "#Blob"):
+                                self.buf.seek(table_base + stream["offset"])
+                                self.buf.pasunit(stream["size"])
+                                heaps[stream["name"]] = self.buf.read(stream["size"])
+                                self.buf.sapunit()
+
+                        cli_tables = {}
                         for stream in table["streams"]:
                             self.buf.seek(table_base + stream["offset"])
                             self.buf.pasunit(stream["size"])
 
                             match stream["name"]:
-                                case "#~":
+                                case "#~" | "#-":
                                     stream["reserved0"] = self.buf.ru32l()
                                     stream["major-version"] = self.buf.ru8()
                                     stream["minor-version"] = self.buf.ru8()
@@ -2084,6 +3089,61 @@ class PeModule(module.RuminantModule):
                                     for i in range(0, 64):
                                         if stream["present"] & (1 << i):
                                             stream["rows"][i] = self.buf.ru32l()
+
+                                    cli_tables = self.parse_cli_tables(stream, heaps)
+                                    stream["tables"] = {
+                                        self.CLI_TABLE_NAMES.get(tid, f"0x{tid:02x}"): rows for tid, rows in cli_tables.items()
+                                    }
+
+                                    us_heap = heaps.get("#US", b"")
+                                    for method in cli_tables.get(0x06, []):
+                                        if method["rva"] != 0:
+                                            try:
+                                                method["body"] = self.read_cil_method_body(method["rva"], cli_tables, us_heap)
+                                            except ValueError as e:
+                                                method["body"] = {"error": str(e)}
+
+                                case "#Strings":
+                                    strings_data = heaps.get("#Strings", b"")
+                                    pos = 1
+                                    stream["strings"] = []
+
+                                    while pos < len(strings_data):
+                                        end = strings_data.find(b"\x00", pos)
+                                        if end == -1:
+                                            end = len(strings_data)
+
+                                        if end > pos:
+                                            stream["strings"].append(strings_data[pos:end].decode("utf-8", errors="replace"))
+
+                                        pos = end + 1
+
+                                case "#US":
+                                    us_data = heaps.get("#US", b"")
+                                    pos = 1
+                                    stream["strings"] = []
+
+                                    while pos < len(us_data):
+                                        length, start = self.read_cli_compressed_uint(us_data, pos)
+                                        if length == 0:
+                                            pos = start
+                                            continue
+
+                                        end = min(start + length, len(us_data))
+                                        raw = us_data[start : end - 1 if (end - start) % 2 == 1 else end]
+                                        stream["strings"].append(raw.decode("utf-16-le", errors="replace"))
+                                        pos = end
+
+                                case "#GUID":
+                                    guid_data = heaps.get("#GUID", b"")
+                                    stream["guids"] = [
+                                        self.read_cli_guid(guid_data, i) for i in range(1, (len(guid_data) // 16) + 1)
+                                    ]
+
+                                case "#Blob":
+                                    blob_data = heaps.get("#Blob", b"")
+                                    stream["size"] = len(blob_data)
+
                                 case _:
                                     with self.buf.subunit():
                                         stream["payload"] = chew(self.buf)
@@ -2091,6 +3151,11 @@ class PeModule(module.RuminantModule):
                                     stream["unknown"] = True
 
                             self.buf.sapunit()
+
+                        if cli_tables and rva["parsed"]["entry"]["raw"] != 0:
+                            rva["parsed"]["entry"]["resolved"] = self.resolve_cli_token(
+                                rva["parsed"]["entry"]["raw"], cli_tables, heaps.get("#US", b"")
+                            )
                     case "Debug":
                         self.seek_vaddr(rva["base"])
                         self.buf.setunit(min(self.buf.unit_or_max(), rva["size"]))
