@@ -1045,10 +1045,10 @@ class JPEGModule(module.RuminantModule):
                 elif len(slack) == 0:
                     self.buf.rzs()
                     chunk["data"]["xmp"] = utils.read_xml(self.buf)
-                    while self.buf.available() > 0 and self.buf.peek(1) != b">":
+                    while self.buf.unit > 0 and self.buf.peek(1) != b">":
                         self.buf.skip(1)
 
-                    if self.buf.peek(1) == b">":
+                    if self.buf.unit > 0 and self.buf.peek(1) == b">":
                         self.buf.skip(1)
 
                 if not conforming:

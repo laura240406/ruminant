@@ -128,7 +128,10 @@ def read_xml(buf, chunk_size=4096):
             try:
                 parser.Parse(chunk, False)
             except xml.parsers.expat.ExpatError as e:
-                if e.code == xml.parsers.expat.errors.XML_ERROR_JUNK_AFTER_DOC_ELEMENT:
+                if e.code in (
+                    xml.parsers.expat.errors.codes[xml.parsers.expat.errors.XML_ERROR_JUNK_AFTER_DOC_ELEMENT],
+                    xml.parsers.expat.errors.codes[xml.parsers.expat.errors.XML_ERROR_INVALID_TOKEN],
+                ):
                     end_pos = base + parser.CurrentByteIndex
                 else:
                     raise

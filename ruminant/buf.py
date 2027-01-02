@@ -264,18 +264,18 @@ class Buf(object):
             chunk = self.read(min(buf_length, self.unit if self.unit is not None else self.available()))
             buf += chunk
 
-            if not self.hasunit() or len(chunk) == 0:
-                raise ValueError(f"pattern {s.hex()} not found")
-
-            if s not in buf:
-                buf = buf[-len(s) :]
-            else:
+            if s in buf:
                 index = buf.index(s)
                 overread = len(buf) - index
                 if self.unit is not None:
                     self.unit += overread
                 self.seek(-overread, 1)
                 return
+
+            if not self.hasunit() or len(chunk) == 0:
+                raise ValueError(f"pattern {s.hex()} not found")
+
+            buf = buf[-len(s) :]
 
     def ru8(self) -> int:
         """Read an 8-bit unsigned big-endian integer."""
