@@ -9,7 +9,7 @@ To quote Wikipedia: Ruminants are herbivorous grazing or browsing artiodactyls [
 This tool behaves similarly as extracted blobs themselves can be "chewed over again" (the main entrypoint is literally called chew()) in order to recursively extract metadata.
 
 # What can it process?
-Ruminant is still in early alpha but it can already process the following file types:
+Ruminant can process the following file types:
 * Android AVB vbmeta partitions
 * Android boot images
 * FLAC
