@@ -59,7 +59,7 @@ class BtrfsModule(module.RuminantModule):
 
 @module.register
 class MbrGptModule(module.RuminantModule):
-    desc = "MBR and GPT parition tables of drives."
+    desc = "MBR and GPT partition tables of drives."
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:

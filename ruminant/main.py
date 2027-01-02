@@ -28,7 +28,7 @@ has_tqdm = False
 print_filenames = False
 
 
-# find files recursively in path that maches a regex
+# find files recursively in path that matches a regex
 def walk_helper(path, filename_regex):
     for root, _, files in os.walk(path):
         for file in files:
@@ -321,7 +321,7 @@ def _main(dev=False):
 
         req = urllib.request.Request(urlunparse(url), headers={"User-Agent": user_agent})
 
-        # download to temproray file with name
+        # download to temporary file with name
         with tempfile.NamedTemporaryFile(delete=False) as tmp_file:
             try:
                 with urllib.request.urlopen(req) as response:

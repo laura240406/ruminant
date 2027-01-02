@@ -17,7 +17,7 @@ def mp4_decode_language(lang_bytes):
 
 @module.register
 class IsoModule(module.RuminantModule):
-    desc = "ISO Base Media files.\nThis includes may file formats like MP4, HEIC/HEIF, AVIF or JPEG2000."
+    desc = "ISO Base Media files.\nThis includes many file formats like MP4, HEIC/HEIF, AVIF or JPEG2000."
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
@@ -2091,7 +2091,7 @@ class IsoModule(module.RuminantModule):
                         0x65: "Visual ISO/IEC 13818-2 422 Profile",
                         0x66: "Audio ISO/IEC 13818-7 Main Profile",
                         0x67: "Audio ISO/IEC 13818-7 LowComplexity Profile",
-                        0x68: "Audio ISO/IEC 13818-7 Scaleable Sampling Rate Profile",
+                        0x68: "Audio ISO/IEC 13818-7 Scalable Sampling Rate Profile",
                         0x69: "Audio ISO/IEC 13818-3",
                         0x6a: "Visual ISO/IEC 11172-2",
                         0x6b: "Audio ISO/IEC 11172-3",

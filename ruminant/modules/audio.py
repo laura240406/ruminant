@@ -228,13 +228,13 @@ class ID3v2Module(module.RuminantModule):
                 "is-compressed": bool(format_flags & 0b00001000),
                 "is-encrypted": bool(format_flags & 0b00000100),
                 "is-unsynchronized": bool(format_flags & 0b00000010),
-                "has-data-length-indictator": bool(format_flags & 0b00000001),
+                "has-data-length-indicator": bool(format_flags & 0b00000001),
             }
 
             if frame["format-flags"]["is-grouped"]:
                 frame["format-flags"]["group-id"] = self.buf.ru8()
 
-            if frame["format-flags"]["has-data-length-indictator"]:
+            if frame["format-flags"]["has-data-length-indicator"]:
                 frame["format-flags"]["data-length"] = self.read_length(bool(format_flags & 0b00000010))
 
             content = self.buf.read(frame["length"])

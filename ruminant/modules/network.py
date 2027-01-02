@@ -1245,13 +1245,13 @@ class PcapNgModule(module.RuminantModule):
                         },
                         True,
                     )
-                    mcast["auxiliar-data-length"] = self.buf.ru8()
+                    mcast["auxiliary-data-length"] = self.buf.ru8()
                     mcast["source-count"] = self.buf.ru16()
                     mcast["multicast-address"] = ipaddress.IPv6Address(self.buf.read(16)).compressed
                     mcast["sources"] = [
                         ipaddress.IPv6Address(self.buf.read(16)).compressed for j in range(0, mcast["source-count"])
                     ]
-                    mcast["auxiliar-data"] = self.buf.rh(mcast["auxiliar-data-length"])
+                    mcast["auxiliary-data"] = self.buf.rh(mcast["auxiliary-data-length"])
 
                     packet["multicast-addresses"].append(mcast)
             case "Destination unreachable", _:

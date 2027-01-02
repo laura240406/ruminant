@@ -12,7 +12,7 @@ import math
 
 @module.register
 class GzipModule(module.RuminantModule):
-    desc = "gzip steams."
+    desc = "gzip streams."
 
     @staticmethod
     def identify(buf: Buf, ctx={}) -> bool:
@@ -232,7 +232,7 @@ class ZstdModule(module.RuminantModule):
         if "CONTENT_CHECKSUM" in meta["header"]["flags"]["names"]:
             self.buf.skip(4)
 
-        # now actually try do decompress it
+        # now actually try to decompress it
         offset = self.buf.tell()
 
         with self.buf:

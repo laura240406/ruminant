@@ -2555,7 +2555,7 @@ DICOM_NAMES = {
     "(0014,604e)": "Moving Window Weights",
     "(0014,604f)": "Moving Window Pitch",
     "(0014,6050)": "Moving Window Padding Scheme",
-    "(0014,6051)": "Moving Window Padding Sength",
+    "(0014,6051)": "Moving Window Padding Length",
     "(0014,6052)": "Spatial Filtering Parameters Sequence",
     "(0014,6053)": "Spatial Filtering Scheme",
     "(0014,6056)": "Horizontal Moving Window Size",

@@ -46,7 +46,7 @@ def insert(root, oid, name):
         insert(root[oid[0]]["children"], oid[1:], name)
 
 
-# aks for each OID's name
+# ask for each OID's name
 try:
     for oid in todo:
         name = input(f"{'.'.join(str(x) for x in oid)}: ")
