@@ -66,7 +66,8 @@ Ruminant can process the following file types:
 * Java classes
   * including full disassembly
 * ELF
-* PE/EXE/EFI
+* PE/EXE/EFI/CIL bytecode
+  * full disassembly for bytecode
 * SPIR-V shaders
 * Python bytecode
   * no disassembly due to unstable nature of bytecode
